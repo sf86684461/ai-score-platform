@@ -15,11 +15,11 @@ License: Apache License 2.0
 import os
 import json
 import math
-from typing import Dict, List, Optional, Tuple, Set
+from typing import Dict, List, Optional, Tuple, Set, Any
 from datetime import datetime
 from utils.logger import get_logger
 from collections import defaultdict
-import networkx as nx
+import networkx as nx  # type: ignore[reportMissingImports]
 
 logger = get_logger(__name__)
 
@@ -47,7 +47,7 @@ class KnowledgeGraphGenerator:
         }
         
         # 关键词相似度阈值
-        self.similarity_threshold = 0.3
+        self.similarity_threshold = 0.22
         
         # 学科特定的关联规则
         self.subject_rules = {
@@ -68,7 +68,7 @@ class KnowledgeGraphGenerator:
             }
         }
     
-    def generate_knowledge_graph(self, parsed_structure: Dict, subject_code: str) -> Dict:
+    def generate_knowledge_graph(self, parsed_structure: Dict[str, Any], subject_code: str) -> Dict[str, Any]:
         """生成知识图谱"""
         try:
             logger.info(f"开始生成 {subject_code} 知识图谱")
@@ -209,8 +209,30 @@ class KnowledgeGraphGenerator:
     def _build_hierarchical_relations(self, subject_node: str, chapter_nodes: Dict, 
                                     section_nodes: Dict, kp_nodes: Dict):
         """建立层次关系"""
-        # 层次关系已在添加节点时建立，这里可以添加额外的层次逻辑
-        pass
+        try:
+            # 1) 章节缺失小节时，补齐 chapter -> kp 的父子边
+            #    已有 contains 边：section -> kp 或 chapter -> kp；此处确保无 section_id 时仍建立 chapter -> kp
+            for kp_id, kp_node in kp_nodes.items():
+                # 从图节点属性拿到所属章节/小节
+                data = self.graph.nodes.get(kp_node, {})
+                chapter_id = data.get('chapter_id')
+                section_id = data.get('section_id')
+                if not section_id and chapter_id and chapter_id in chapter_nodes:
+                    self.graph.add_edge(chapter_nodes[chapter_id], kp_node, relation='contains')
+            
+            # 2) 章节层级连线兜底：确保 subject -> chapter 存在
+            for ch_id, ch_node in chapter_nodes.items():
+                if not self.graph.has_edge(subject_node, ch_node):
+                    self.graph.add_edge(subject_node, ch_node, relation='contains')
+            
+            # 3) 小节层级连线兜底：确保 chapter -> section 存在
+            for sec_id, sec_node in section_nodes.items():
+                data = self.graph.nodes.get(sec_node, {})
+                ch_id = data.get('chapter_id')
+                if ch_id and ch_id in chapter_nodes and not self.graph.has_edge(chapter_nodes[ch_id], sec_node):
+                    self.graph.add_edge(chapter_nodes[ch_id], sec_node, relation='contains')
+        except Exception as e:
+            logger.error(f"补充层级关系失败: {str(e)}")
     
     def _build_knowledge_relations(self, knowledge_points: List[Dict], subject_code: str):
         """建立知识点间的关联关系"""
@@ -226,7 +248,9 @@ class KnowledgeGraphGenerator:
             
             # 建立应用关系
             self._build_application_relations(knowledge_points, rules)
-            
+
+            # 新增：同章节/同小节的主题关联边（co_topic），做限流防止边爆炸
+            self._build_co_topic_relations(knowledge_points, max_per_group=50)
         except Exception as e:
             logger.error(f"建立知识关联关系失败: {str(e)}")
     
@@ -375,7 +399,7 @@ class KnowledgeGraphGenerator:
         }
         return difficulty_scores.get(difficulty_level, 0)
     
-    def _calculate_graph_statistics(self) -> Dict:
+    def _calculate_graph_statistics(self) -> Dict[str, Any]:
         """计算图的统计信息"""
         try:
             stats = {
@@ -422,7 +446,7 @@ class KnowledgeGraphGenerator:
             logger.error(f"计算图统计信息失败: {str(e)}")
             return {}
     
-    def _generate_layout(self) -> Dict:
+    def _generate_layout(self) -> Dict[str, Dict[str, float]]:
         """生成图的布局坐标"""
         try:
             # 使用层次布局
@@ -439,7 +463,7 @@ class KnowledgeGraphGenerator:
             logger.error(f"生成布局失败: {str(e)}")
             return {}
     
-    def _hierarchical_layout(self) -> Dict:
+    def _hierarchical_layout(self) -> Dict[str, Tuple[float, float]]:
         """层次布局算法"""
         try:
             pos = {}
@@ -469,9 +493,59 @@ class KnowledgeGraphGenerator:
             
         except Exception as e:
             logger.error(f"层次布局失败: {str(e)}")
-            return dict(nx.spring_layout(self.graph))
+            # 简单回退：将节点按圆形均匀分布，避免依赖 spring_layout
+            try:
+                nodes = list(self.graph.nodes())
+                n = max(1, len(nodes))
+                radius = 200.0
+                pos = {}
+                for idx, node in enumerate(nodes):
+                    angle = (2.0 * math.pi * idx) / n
+                    x = radius * math.cos(angle)
+                    y = radius * math.sin(angle)
+                    pos[node] = (x, y)
+                return pos
+            except Exception:
+                return {}
     
-    def _export_graph_data(self, layout: Dict) -> Dict:
+    def _build_co_topic_relations(self, knowledge_points: List[Dict], max_per_group: int = 20):
+        """基于同章节/同小节分组的主题关联边，避免边过多，通过限流控制每组最多连若干条"""
+        try:
+            # 按章节、小节分组
+            by_chapter = defaultdict(list)
+            by_section = defaultdict(list)
+            for kp in knowledge_points:
+                kp_node = f"kp_{kp.get('id')}"
+                ch_id = kp.get('chapter_id')
+                sec_id = kp.get('section_id')
+                if ch_id is not None:
+                    by_chapter[ch_id].append(kp_node)
+                if sec_id is not None:
+                    by_section[sec_id].append(kp_node)
+            
+            # 在每组内两两建立 co_topic 边（限前 max_per_group 个节点的组合）
+            def link_group(group_nodes: List[str]):
+                # 去除不存在于图中的节点
+                nodes = [n for n in group_nodes if self.graph.has_node(n)]
+                # 限流
+                nodes = nodes[:max_per_group]
+                for i in range(len(nodes)):
+                    for j in range(i + 1, len(nodes)):
+                        u, v = nodes[i], nodes[j]
+                        # 避免重复添加
+                        if not self.graph.has_edge(u, v):
+                            self.graph.add_edge(u, v, relation='co_topic', weight=0.5)
+            
+            for _, nodes in by_chapter.items():
+                if len(nodes) >= 2:
+                    link_group(nodes)
+            for _, nodes in by_section.items():
+                if len(nodes) >= 2:
+                    link_group(nodes)
+        except Exception as e:
+            logger.error(f"建立co_topic关联关系失败: {str(e)}")
+
+    def _export_graph_data(self, layout: Dict[str, Dict[str, float]]) -> Dict[str, Any]:
         """导出图数据"""
         try:
             # 导出节点数据
@@ -536,7 +610,7 @@ class KnowledgeGraphGenerator:
             logger.error(f"保存知识图谱失败: {str(e)}")
             return False
     
-    def load_knowledge_graph(self, file_path: str) -> Optional[Dict]:
+    def load_knowledge_graph(self, file_path: str) -> Optional[Dict[str, Any]]:
         """加载知识图谱"""
         try:
             with open(file_path, 'r', encoding='utf-8') as f:

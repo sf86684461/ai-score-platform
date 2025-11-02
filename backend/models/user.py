@@ -80,13 +80,13 @@ class User(db.Model):
     
     def generate_tokens(self):
         """生成JWT令牌"""
-        identity = {
+        claims = {
             'user_id': str(self.id),
             'tenant_id': str(self.tenant_id),
             'role': self.role
         }
-        access_token = create_access_token(identity=identity)
-        refresh_token = create_refresh_token(identity=identity)
+        access_token = create_access_token(identity=str(self.id), additional_claims=claims)
+        refresh_token = create_refresh_token(identity=str(self.id), additional_claims=claims)
         return access_token, refresh_token
     
     @property

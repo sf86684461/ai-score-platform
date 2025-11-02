@@ -15,6 +15,7 @@ License: Apache License 2.0
 from datetime import datetime
 from utils.database import db
 from models.knowledge import Subject
+from models.exam_papers import KnowledgeGraph
 from utils.logger import get_logger
 from services.syllabus_downloader import SyllabusDownloader
 from services.syllabus_parser import SyllabusParser
@@ -548,6 +549,50 @@ class SubjectInitializer:
                 kg_file = os.path.join(syllabus_result['output_dir'], 'knowledge_graph.json')
                 with open(kg_file, 'w', encoding='utf-8') as f:
                     json.dump(kg_result['graph_data'], f, ensure_ascii=False, indent=2)
+                
+                # 写入数据库记录（graph_type='full_knowledge'）
+                try:
+                    # 通过租户和学科code定位学科ID（直接使用顶部导入的 Subject）
+                    subject = Subject.query.filter_by(
+                        tenant_id=self.tenant_id,
+                        code=subject_code
+                    ).first()
+                    if subject:
+                        year = datetime.utcnow().year
+                        graph_data = kg_result.get('graph_data', {}) or {}
+                        # 幂等：存在则更新，不存在则创建
+                        existing = KnowledgeGraph.query.filter_by(
+                            subject_id=str(subject.id),
+                            year=year,
+                            graph_type='full_knowledge',
+                            is_active=True
+                        ).first()
+                        if existing:
+                            existing.name = f"{subject.name}完整知识图谱{year}"
+                            existing.description = f"{year}年{subject.name}完整知识图谱（初始化）"
+                            existing.nodes = graph_data.get('nodes', [])
+                            existing.edges = graph_data.get('edges', [])
+                            existing.layout_config = graph_data.get('layout_config', {})
+                            existing.updated_at = datetime.utcnow()
+                            db.session.commit()
+                        else:
+                            new_graph = KnowledgeGraph(
+                                subject_id=str(subject.id),
+                                name=f"{subject.name}完整知识图谱{year}",
+                                description=f"{year}年{subject.name}完整知识图谱（初始化）",
+                                year=year,
+                                graph_type='full_knowledge',
+                                nodes=graph_data.get('nodes', []),
+                                edges=graph_data.get('edges', []),
+                                layout_config=graph_data.get('layout_config', {})
+                            )
+                            db.session.add(new_graph)
+                            db.session.commit()
+                    else:
+                        logger.warning(f"初始化落库失败：未找到学科 subject_code={subject_code}")
+                except Exception as e:
+                    logger.error(f"初始化知识图谱落库失败: {str(e)}")
+                    db.session.rollback()
                 
                 logger.info(f"{subject_code} 知识图谱生成成功")
                 

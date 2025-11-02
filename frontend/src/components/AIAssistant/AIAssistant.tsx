@@ -6,7 +6,6 @@ import {
   Avatar,
   List,
   Upload,
-  message,
   Spin,
   Card,
   Tabs,
@@ -17,14 +16,15 @@ import {
   Tooltip,
   Row,
   Col,
-  Statistic
+  Statistic,
+  App as AntdApp
 } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import rehypeRaw from 'rehype-raw';
+
 import 'katex/dist/katex.min.css';
 import {
   SendOutlined,
@@ -54,12 +54,25 @@ import './AIAssistant.css';
 const { TextArea } = Input;
 const { Text, Title } = Typography;
 
+// 过滤模型返回中的非标准HTML标签（如 <think>）
+const sanitizeAssistantText = (text: string) => {
+  if (!text) return text;
+  try {
+    let s = text.replace(/<\s*think\s*>[\s\S]*?<\s*\/\s*think\s*>/gi, '');
+    s = s.replace(/<\s*\/?\s*think\s*>/gi, '');
+    return s;
+  } catch {
+    return text;
+  }
+};
+
 interface AIAssistantProps {
   visible: boolean;
   onClose: () => void;
 }
 
 const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
+  const { message } = AntdApp.useApp();
   const {
     messages,
     inputValue,
@@ -121,6 +134,7 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`,
         },
         body: JSON.stringify({
           message: inputValue,
@@ -193,6 +207,7 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`,
         },
         body: JSON.stringify({
           content: inputValue,
@@ -247,7 +262,8 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
             ) : (
               <ReactMarkdown
                 remarkPlugins={[remarkGfm, remarkMath]}
-                rehypePlugins={[rehypeKatex, rehypeHighlight, rehypeRaw]}
+                rehypePlugins={[rehypeKatex, rehypeHighlight]}
+                skipHtml
                 components={{
                    // 自定义代码块渲染
                    code: ({ className, children, ...props }: any) => {
@@ -294,7 +310,7 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
                   ),
                 }}
               >
-                {msg.content}
+                {sanitizeAssistantText(msg.content)}
               </ReactMarkdown>
             )}
           </div>
@@ -547,7 +563,7 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
         width={800}
         height={600}
         className="ai-assistant-modal"
-        destroyOnClose
+        destroyOnHidden
       >
         <Tabs 
           activeKey={activeTab} 

@@ -32,13 +32,13 @@ export const useAuthStore = create<AuthState & AuthActions>()(persist(
     login: async (credentials: LoginRequest) => {
       set({ isLoading: true, error: null });
       try {
-        // 将email字段映射为username发送给后端
+        // 兼容用户名或邮箱登录：优先使用 username，其次回退到 email
         const loginData = {
-          username: credentials.email,
+          username: credentials.username ?? credentials.email,
           password: credentials.password
         };
         const response = await api.post('/auth/login', loginData);
-        const { access_token, user } = response.data;
+        const { access_token, user } = (response as any).data;
         
         // 保存token到localStorage
         localStorage.setItem('token', access_token);
@@ -64,7 +64,7 @@ export const useAuthStore = create<AuthState & AuthActions>()(persist(
       set({ isLoading: true, error: null });
       try {
         const response = await api.post('/auth/register', userData);
-        const { access_token, user } = response.data;
+        const { access_token, user } = (response as any).data;
         
         // 保存token到localStorage
         localStorage.setItem('token', access_token);

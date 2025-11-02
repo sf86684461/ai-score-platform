@@ -37,7 +37,10 @@ const Login: React.FC = () => {
 
     const handleSubmit = async (values: LoginRequest) => {
         try {
-            await login(values);
+            await login({
+                username: (values as any).username ?? (values as any).email,
+                password: (values as any).password
+            });
             // 登录成功后会通过useEffect重定向
         } catch (error) {
             // 错误已经在store中处理
@@ -99,7 +102,7 @@ const Login: React.FC = () => {
                         size="large"
                     >
                         <Form.Item
-                            name="email"
+                            name="username"
                             rules={[
                                 { required: true, message: '请输入用户名或邮箱地址' },
                             ]}

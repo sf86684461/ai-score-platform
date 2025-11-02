@@ -20,7 +20,7 @@ import {
   List,
   Avatar,
   Typography,
-  message,
+  App as AntdApp,
   Tooltip,
   Badge,
   Popconfirm,
@@ -45,6 +45,8 @@ import {
   StarOutlined
 } from '@ant-design/icons';
 import type { ExamSession, Question, Subject } from '../types';
+import { diagnosisApi, examPaperApi, analyticsApi } from '../services/api';
+import { buildLocalQuestions } from '../data/localQuestions';
 
 const { TextArea } = Input;
 const { Option } = Select;
@@ -75,7 +77,13 @@ interface ExamStats {
 const mockSubjects: Subject[] = [
   { id: 1, name: '数学', description: '数学学科', created_at: '2024-01-01' },
   { id: 2, name: '物理', description: '物理学科', created_at: '2024-01-01' },
-  { id: 3, name: '化学', description: '化学学科', created_at: '2024-01-01' }
+  { id: 3, name: '化学', description: '化学学科', created_at: '2024-01-01' },
+  { id: 4, name: '生物', description: '生物学科', created_at: '2024-01-01' },
+  { id: 5, name: '语文', description: '语文学科', created_at: '2024-01-01' },
+  { id: 6, name: '英语', description: '英语学科', created_at: '2024-01-01' },
+  { id: 7, name: '政治', description: '政治学科', created_at: '2024-01-01' },
+  { id: 8, name: '历史', description: '历史学科', created_at: '2024-01-01' },
+  { id: 9, name: '地理', description: '地理学科', created_at: '2024-01-01' }
 ];
 
 // 模拟考试数据
@@ -179,9 +187,11 @@ const mockExamStats: ExamStats = {
 };
 
 const ExamPage: React.FC = () => {
+  const { modal, message } = AntdApp.useApp();
   const [examSessions, setExamSessions] = useState<ExtendedExamSession[]>(mockExamSessions);
   const [currentQuestions, setCurrentQuestions] = useState<Question[]>(mockQuestions);
-  const [examStats] = useState<ExamStats>(mockExamStats);
+  const [examStats, setExamStats] = useState<ExamStats>(mockExamStats);
+const [statsLoading, setStatsLoading] = useState(false);
   const [isExamModalVisible, setIsExamModalVisible] = useState(false);
   const [isQuestionModalVisible, setIsQuestionModalVisible] = useState(false);
   const [currentExam, setCurrentExam] = useState<ExtendedExamSession | null>(null);
@@ -190,6 +200,144 @@ const ExamPage: React.FC = () => {
   const [examInProgress, setExamInProgress] = useState(false);
   const [examTimeLeft, setExamTimeLeft] = useState(3600); // 60分钟
   const [form] = Form.useForm();
+  const [starting, setStarting] = useState(false);
+  // 记录本次考试配置
+  const [currentExamConfig, setCurrentExamConfig] = useState<{
+    subjectId: number;
+    subjectName: string;
+    examType: 'practice' | 'formal';
+    questionCount: number;
+    timeLimit: number;
+  } | null>(null);
+
+  // 加载学习分析数据（MVP）
+  React.useEffect(() => {
+    const loadStats = async () => {
+      try {
+        setStatsLoading(true);
+        const userId = localStorage.getItem('user_id') || '1';
+        const [ovRes, subRes]: any = await Promise.all([
+          analyticsApi.getOverview(userId),
+          analyticsApi.getSubjects(userId)
+        ]);
+        const ov = ovRes?.data ?? ovRes ?? {};
+        const subs = Array.isArray(subRes?.data) ? subRes.data : (Array.isArray(subRes) ? subRes : []);
+        const mapped = {
+          totalExams: (ov?.totalExams ?? mockExamStats.totalExams),
+          completedExams: (ov?.completedExams ?? mockExamStats.completedExams),
+          averageScore: (ov?.averageScore ?? mockExamStats.averageScore),
+          passRate: (ov?.passRate ?? mockExamStats.passRate),
+          subjectPerformance: subs.map((s: any) => ({
+            subject: s.subject || s.name || '未命名',
+            score: Number(s.avg_score ?? s.score ?? 0),
+            count: Number(s.count ?? 0)
+          })),
+          recentExams: (ov?.recent7d || []).map((d: any) => ({
+            date: d.date || '',
+            score: Number(d.accuracy ?? 0),
+            subject: '综合'
+          }))
+        } as ExamStats;
+        setExamStats(prev => ({
+          ...prev,
+          ...mapped,
+          subjectPerformance: mapped.subjectPerformance.length ? mapped.subjectPerformance : prev.subjectPerformance,
+          recentExams: mapped.recentExams.length ? mapped.recentExams : prev.recentExams
+        }));
+      } catch (e) {
+        // 拉取失败维持 mock，不中断渲染
+        console.warn('加载学习分析失败，已使用本地占位：', e);
+      } finally {
+        setStatsLoading(false);
+      }
+    };
+    loadStats();
+  }, []);
+
+  // 根据学科ID获取名称
+  const getSubjectNameById = (id: number) => {
+    const s = mockSubjects.find(x => x.id === id);
+    return s ? s.name : '未知学科';
+  };
+
+  // 倒计时：考试进行时每秒递减，到 0 自动提交
+  React.useEffect(() => {
+    if (!examInProgress || !isQuestionModalVisible) return;
+    const timer = window.setInterval(() => {
+      setExamTimeLeft(prev => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          // 自动提交（避免重复弹窗，可直接提交）
+          handleSubmitExam();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [examInProgress, isQuestionModalVisible]);
+
+  // 按所选学科与题量生成本地题目
+  const generateQuestions = (subjectId: number, count: number): Question[] => {
+    const subjectName = getSubjectNameById(subjectId);
+    const optionsPool = ['A', 'B', 'C', 'D'];
+    return Array.from({ length: count }).map((_, idx) => {
+      const correctIndex = idx % 4;
+      return {
+        id: Date.now() + idx,
+        subject_id: subjectId,
+        knowledge_point_ids: [1],
+        content: `【${subjectName}】第${idx + 1}题：这是一个示例题目，用于本地演示。请选择正确答案。`,
+        question_type: 'single_choice',
+        options: optionsPool.map((opt, i) => `${opt}. 选项${i + 1}`),
+        correct_answer: `${optionsPool[correctIndex]}. 选项${correctIndex + 1}`,
+        difficulty_level: ((idx % 5) + 1) as any,
+        explanation: `本题为本地模拟数据，正确答案为第 ${correctIndex + 1} 项。`,
+        created_at: new Date().toISOString()
+      } as Question;
+    });
+  };
+
+  // 判分：兼容 A/B/C/D、"A. 选项1"、直接文本、以及数组（多选）
+  const isCorrect = (q: Question, userAns: any): boolean => {
+    if (!q) return false;
+    const opts = Array.isArray(q.options) ? q.options : [];
+    // 规范化单个答案为可比较的文本
+    const normalizeOne = (ans: any): string | null => {
+      if (ans == null) return null;
+      let s = String(ans).trim();
+      // 若是 "A. ..." 取前缀字母；若是单个字母，映射到文本；否则使用原文本
+      const letterMatch = /^[A-Da-d](?:\s*[\.|\)]\s*)?/.exec(s);
+      if (letterMatch) {
+        const ch = letterMatch[0].charAt(0).toUpperCase();
+        const idx = ch.charCodeAt(0) - 65; // A->0
+        return (typeof opts[idx] === 'string' ? (opts[idx] as string) : String(opts[idx] ?? s));
+      }
+      return s;
+    };
+    // 规范化答案（兼容数组）
+    const normalize = (ans: any): string | string[] | null => {
+      if (ans == null) return null;
+      if (Array.isArray(ans)) {
+        return (ans.map(a => normalizeOne(a)).filter(Boolean) as string[]);
+      }
+      return normalizeOne(ans);
+    };
+
+    const u = normalize(userAns);
+    const c = normalize((q as any).correct_answer);
+
+    if (Array.isArray(c)) {
+      // 多选：集合相等（忽略顺序、去重）
+      const setA = new Set((Array.isArray(u) ? u : [u]).filter(Boolean));
+      const setB = new Set(c.filter(Boolean));
+      if (setA.size !== setB.size) return false;
+      for (const v of setB) if (!setA.has(v)) return false;
+      return true;
+    } else {
+      return (u != null) && u === c;
+    }
+  };
 
   // 考试会话表格列配置
   const examColumns = [
@@ -285,17 +433,126 @@ const ExamPage: React.FC = () => {
   // 处理开始考试
   const handleStartExam = async (values: any) => {
     try {
-      // 这里应该调用API获取题目
-      setCurrentQuestions(mockQuestions.slice(0, values.questionCount));
+      setStarting(true);
+      const subjectId = Number(values.subjectId);
+      const subjectName = getSubjectNameById(subjectId);
+      const count = Number(values.questionCount);
+      const timeLimit = Number(values.timeLimit);
+      const source = values.source || 'local';
+
+      let qs: Question[] = [];
+
+      if (source === 'local') {
+        // 直接从本地题库组卷，极速响应
+        qs = buildLocalQuestions(subjectName, count) as unknown as Question[];
+        // 标注 subject_id
+        qs = qs.map((q, idx) => ({ ...q, id: q.id ?? (Date.now() + idx), subject_id: subjectId }));
+      } else if (source === 'bank') {
+        // 从已解析试卷题库拉题
+        const papersRes: any = await examPaperApi.getExamPapers();
+        const rawPapers = papersRes?.data ?? papersRes ?? [];
+        let papers: any[] = [];
+        if (Array.isArray(rawPapers)) {
+          papers = rawPapers;
+        } else if (Array.isArray(rawPapers?.items)) {
+          papers = rawPapers.items;
+        } else if (Array.isArray(rawPapers?.results)) {
+          papers = rawPapers.results;
+        } else if (rawPapers && typeof rawPapers === 'object') {
+          try {
+            papers = Object.values(rawPapers);
+          } catch {
+            papers = [];
+          }
+        }
+        if (!papers.length) {
+          message.warning('题库暂无试卷，已为你切换为本地题库');
+          qs = buildLocalQuestions(subjectName, count) as unknown as Question[];
+          qs = qs.map((q, idx) => ({ ...q, id: q.id ?? (Date.now() + idx), subject_id: subjectId }));
+        }
+        const selectedPaper = papers.find((p: any) => (p?.subject === subjectName || p?.subject_name === subjectName)) || papers[0];
+        const paperId = selectedPaper?.id;
+        if (!paperId) {
+          message.warning('该学科未找到试卷，已为你切换为本地题库');
+          qs = buildLocalQuestions(subjectName, count) as unknown as Question[];
+          qs = qs.map((q, idx) => ({ ...q, id: q.id ?? (Date.now() + idx), subject_id: subjectId }));
+        }
+        const qsRes: any = await examPaperApi.getPaperQuestions(paperId);
+        const rawQs = qsRes?.data ?? qsRes ?? [];
+        const list = Array.isArray(rawQs) ? rawQs : (Array.isArray(rawQs?.questions) ? rawQs.questions : []);
+        qs = list.slice(0, count).map((q: any, idx: number) => {
+          const opts = Array.isArray(q?.options)
+            ? q.options.map((o: any) => (typeof o === 'string' ? o : (o?.text || o?.label || o?.value || '')))
+            : undefined;
+          return {
+            id: q?.id ?? (Date.now() + idx),
+            subject_id: subjectId,
+            knowledge_point_ids: q?.knowledge_point_ids ?? [],
+            content: q?.content ?? q?.question ?? q?.title ?? '',
+            question_type: (q?.question_type ?? 'single_choice') as any,
+            options: opts,
+            correct_answer: q?.correct_answer ?? q?.answer,
+            difficulty_level: (q?.difficulty_level ?? q?.difficulty ?? 3) as any,
+            explanation: q?.explanation ?? '',
+            created_at: new Date().toISOString()
+          } as Question;
+        });
+        if (qs.length === 0) {
+          message.error('题库未返回题目，请检查后端服务或试卷内容。');
+          return;
+        }
+      } else {
+        // 调用后端按学科与题量生成题目
+        const res: any = await diagnosisApi.generateQuestions(subjectName, count, 'medium');
+        const data = res?.data ?? res;
+        const list = Array.isArray(data?.questions) ? data.questions
+          : (Array.isArray(data) ? data : []);
+        qs = list.map((q: any, idx: number) => {
+          const opts = Array.isArray(q?.options)
+            ? q.options.map((o: any) => (typeof o === 'string' ? o : (o?.text || o?.label || o?.value || '')))
+            : undefined;
+          return {
+            id: q?.id ?? (Date.now() + idx),
+            subject_id: subjectId,
+            knowledge_point_ids: q?.knowledge_point_ids ?? [],
+            content: q?.content ?? q?.question ?? q?.title ?? '',
+            question_type: (q?.question_type ?? 'single_choice') as any,
+            options: opts,
+            correct_answer: q?.correct_answer ?? q?.answer,
+            difficulty_level: (q?.difficulty_level ?? q?.difficulty ?? 3) as any,
+            explanation: q?.explanation ?? '',
+            created_at: new Date().toISOString()
+          } as Question;
+        });
+        if (qs.length === 0) {
+          message.error('未获取到题目，请稍后重试或检查后端服务。');
+          return;
+        }
+      }
+
+      setCurrentQuestions(qs);
       setCurrentQuestionIndex(0);
       setUserAnswers({});
       setExamInProgress(true);
-      setExamTimeLeft(values.timeLimit * 60);
+      setExamTimeLeft(timeLimit * 60);
       setIsExamModalVisible(false);
       setIsQuestionModalVisible(true);
-      message.success('考试已开始！');
-    } catch (error) {
-      message.error('开始考试失败');
+
+      setCurrentExamConfig({
+        subjectId,
+        subjectName,
+        examType: values.examType || 'practice',
+        questionCount: count,
+        timeLimit
+      });
+
+      message.success(`考试已开始（${subjectName}，${count}题，来源：${source === 'local' ? '本地题库' : 'AI生成'}）！`);
+    } catch (error: any) {
+      console.error('开始考试失败: ', error);
+      const msg = error?.response?.data?.message || error?.message || '开始考试失败';
+      message.error(msg);
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -344,42 +601,46 @@ const ExamPage: React.FC = () => {
 
   // 处理提交考试
   const handleSubmitExam = () => {
-    Modal.confirm({
+    modal.confirm({
       title: '确认提交',
       content: '确定要提交考试吗？提交后将无法修改答案。',
       onOk: () => {
-        // 计算得分
+        // 计算得分（使用兼容判分）
         let correctCount = 0;
         currentQuestions.forEach(question => {
-          if (userAnswers[question.id] === question.correct_answer) {
+          if (isCorrect(question, userAnswers[question.id])) {
             correctCount++;
           }
         });
-        
-        const score = Math.round((correctCount / currentQuestions.length) * 100);
-        
-        // 创建新的考试记录
+
+        const score = currentQuestions.length > 0
+          ? Math.round((correctCount / currentQuestions.length) * 100)
+          : 0;
+
+        // 计算用时（若无计时则至少为 0）
+        const timeSpent = Math.max(0, (currentExamConfig?.timeLimit || 60) * 60 - examTimeLeft);
+
         const newExam: ExtendedExamSession = {
           id: Date.now(),
           user_id: 1,
-          exam_type: 'practice',
-          subject_id: 1,
+          exam_type: (currentExamConfig?.examType || 'practice') as any,
+          subject_id: currentExamConfig?.subjectId || 1,
           total_questions: currentQuestions.length,
           correct_answers: correctCount,
           score,
-          time_spent: 3600 - examTimeLeft,
+          time_spent: timeSpent,
           started_at: new Date().toISOString(),
           completed_at: new Date().toISOString(),
-          subjectName: '数学',
+          subjectName: currentExamConfig?.subjectName || '数学',
           questionCount: currentQuestions.length,
           passedCount: correctCount,
           accuracy: score
         };
-        
+
         setExamSessions(prev => [newExam, ...prev]);
         setExamInProgress(false);
         setIsQuestionModalVisible(false);
-        
+
         message.success(`考试完成！得分：${score}分`);
       }
     });
@@ -492,12 +753,23 @@ const ExamPage: React.FC = () => {
                         dataSource={examStats.subjectPerformance}
                         renderItem={item => (
                           <List.Item>
-                            <List.Item.Meta
-                              avatar={<Avatar style={{ backgroundColor: '#1890ff' }}>{item.count}</Avatar>}
-                              title={item.subject}
-                              description={`平均分：${item.score}分，考试${item.count}次`}
-                            />
-                            <Progress percent={item.score} size="small" />
+                            <div style={{ width: '100%' }}>
+                              <List.Item.Meta
+                                avatar={<Avatar style={{ backgroundColor: '#1890ff' }}>{item.count}</Avatar>}
+                                title={
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <Text strong>{item.subject}</Text>
+                                    <Text type="secondary">{`考试 ${item.count} 次`}</Text>
+                                  </div>
+                                }
+                                description={
+                                  <div style={{ display: 'flex', alignItems: 'center', marginTop: 4 }}>
+                                    <Progress percent={item.score} size="small" style={{ flex: 1, marginRight: 8 }} showInfo={false} />
+                                    <Text strong style={{ color: '#1890ff' }}>{item.score}分</Text>
+                                  </div>
+                                }
+                              />
+                            </div>
                           </List.Item>
                         )}
                       />
@@ -558,6 +830,19 @@ const ExamPage: React.FC = () => {
           </Form.Item>
 
           <Form.Item
+            name="source"
+            label="题目来源"
+            initialValue="local"
+            rules={[{ required: true, message: '请选择题目来源' }]}
+          >
+            <Radio.Group>
+              <Radio value="local">本地题库（推荐，速度快）</Radio>
+              <Radio value="bank">题库（已解析试卷）</Radio>
+              <Radio value="ai">AI生成</Radio>
+            </Radio.Group>
+          </Form.Item>
+
+          <Form.Item
             name="examType"
             label="考试类型"
             rules={[{ required: true, message: '请选择考试类型' }]}
@@ -596,7 +881,7 @@ const ExamPage: React.FC = () => {
 
           <Form.Item>
             <Space>
-              <Button type="primary" htmlType="submit">
+              <Button type="primary" htmlType="submit" loading={starting} disabled={starting}>
                 开始考试
               </Button>
               <Button onClick={() => setIsExamModalVisible(false)}>
@@ -612,7 +897,7 @@ const ExamPage: React.FC = () => {
         title={`考试进行中 - 第${currentQuestionIndex + 1}题 / 共${currentQuestions.length}题`}
         open={isQuestionModalVisible}
         onCancel={() => {
-          Modal.confirm({
+          modal.confirm({
             title: '确认退出',
             content: '确定要退出考试吗？当前进度将不会保存。',
             onOk: () => {
@@ -628,7 +913,12 @@ const ExamPage: React.FC = () => {
         {currentQuestions.length > 0 && (
           <div>
             <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Steps current={currentQuestionIndex} size="small" style={{ flex: 1 }}>
+              <Steps
+                current={currentQuestionIndex}
+                size="small"
+                progressDot
+                style={{ flex: 1, overflowX: 'auto', whiteSpace: 'nowrap', paddingBottom: 8 }}
+              >
                 {currentQuestions.map((_, index) => (
                   <Step key={index} />
                 ))}

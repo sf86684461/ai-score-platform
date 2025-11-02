@@ -68,6 +68,8 @@ class ExamPaper(db.Model):
     def to_dict(self, include_questions=False):
         data = {
             'id': str(self.id),
+            'tenant_id': str(self.tenant_id),
+            'subject_id': str(self.subject_id),
             'title': self.title,
             'description': self.description,
             'year': self.year,

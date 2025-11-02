@@ -164,8 +164,8 @@ const Profile: React.FC = () => {
       return;
     }
     if (info.file.status === 'done') {
-      // 获取上传后的URL
-      const url = info.file.response?.url || URL.createObjectURL(info.file.originFileObj);
+      // 获取上传后的URL（成功响应为 { success, data: { url, ... } }）
+      const url = info.file.response?.data?.url || info.file.response?.url || URL.createObjectURL(info.file.originFileObj);
       setAvatarUrl(url);
       setLoading(false);
     }
@@ -245,11 +245,12 @@ const Profile: React.FC = () => {
           <Card>
             <div style={{ textAlign: 'center', marginBottom: '24px' }}>
               <Upload
-                name="avatar"
+                name="file"
                 listType="picture-card"
                 className="avatar-uploader"
                 showUploadList={false}
-                action="/api/upload/avatar"
+                action="/api/ai-assistant/upload-image"
+                headers={{ Authorization: `Bearer ${token}` }}
                 beforeUpload={beforeUpload}
                 onChange={handleAvatarChange}
                 disabled={!editing}

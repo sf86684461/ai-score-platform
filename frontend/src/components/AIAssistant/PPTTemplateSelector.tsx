@@ -110,9 +110,10 @@ const PPTTemplateSelector: React.FC<PPTTemplateSelectorProps> = ({
     <Modal
       title="选择PPT模板"
       open={visible}
+      destroyOnHidden
       onCancel={onClose}
       width={800}
-      footer={[
+      footer=[
         <Button key="cancel" onClick={onClose}>
           取消
         </Button>,

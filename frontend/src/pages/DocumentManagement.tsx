@@ -11,7 +11,7 @@ import {
   Input,
   Select,
   Upload,
-  message,
+  App as AntdApp,
   Tabs,
   Progress,
   Tooltip,
@@ -95,6 +95,7 @@ interface DocumentStats {
 }
 
 const DocumentManagement: React.FC = () => {
+  const { modal, message } = AntdApp.useApp();
   const [activeTab, setActiveTab] = useState('list');
   const [documents, setDocuments] = useState<Document[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -201,8 +202,19 @@ const DocumentManagement: React.FC = () => {
   const handleUpload = async (values: any) => {
     try {
       const formData = new FormData();
-      if (values.file && values.file.length > 0) {
-        formData.append('file', values.file[0].originFileObj);
+      const raw = Array.isArray(values?.file) ? values.file[0] : undefined;
+      const originFile = raw?.originFileObj || raw?.file || raw;
+      if (!originFile) {
+        message.error('未获取到文件，请重新选择');
+        return;
+      }
+      // 兼容 File 与 Blob；尽量附带文件名
+      const filename = (raw?.name) || (originFile as any)?.name || 'upload';
+      if (originFile instanceof Blob) {
+        formData.append('file', originFile, filename);
+      } else {
+        // 兜底：强制按 Blob 处理
+        formData.append('file', originFile as any);
       }
       
       if (values.title) formData.append('title', values.title);
@@ -234,7 +246,7 @@ const DocumentManagement: React.FC = () => {
 
   // 删除文档
   const handleDelete = async (documentId: string) => {
-    Modal.confirm({
+    modal.confirm({
       title: '确定要删除这个文档吗？',
       content: '删除后无法恢复',
       okText: '确定',
@@ -600,12 +612,15 @@ const DocumentManagement: React.FC = () => {
           <Form.Item
             name="file"
             label="选择文件"
+            valuePropName="fileList"
+            getValueFromEvent={(e) => Array.isArray(e) ? e : e?.fileList}
             rules={[{ required: true, message: '请选择要上传的文件' }]}
           >
             <Upload.Dragger
               name="file"
               multiple={false}
               beforeUpload={() => false}
+              maxCount={1}
               accept=".pdf,.doc,.docx,.txt"
             >
               <p className="ant-upload-drag-icon">

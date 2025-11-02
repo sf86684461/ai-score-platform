@@ -52,11 +52,12 @@ import {
   Palette as PaletteIcon,
   Language as LanguageIcon
 } from '@mui/icons-material';
-import { type SubjectInitProgress } from '../api/settings';
+
 import { useAuthStore } from '../stores/authStore';
 import { useSubjectInitStore } from '../stores/subjectInitStore';
 import settingsApi from '../services/settings';
 import ThemeLanguageSettings from '../components/ThemeLanguageSettings/ThemeLanguageSettings';
+import OcrSettings from './Settings/OcrSettings';
 
 interface AIModel {
   id: string;
@@ -223,8 +224,22 @@ const Settings: React.FC = () => {
     cleanup
   } = useSubjectInitStore();
   
-  // 检查是否为管理员
-  const isAdmin = user?.role === 'admin';
+  // 检查是否为管理员（增加 token claims 兜底）
+  const getRoleFromToken = (): string | null => {
+    try {
+      const t = localStorage.getItem('token');
+      if (!t) return null;
+      const parts = t.split('.');
+      if (parts.length !== 3) return null;
+      const payload = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
+      const role = payload?.role;
+      return typeof role === 'string' ? role.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+  const tokenRole = getRoleFromToken();
+  const isAdmin = (user?.role?.toLowerCase?.() === 'admin') || (user?.username?.toLowerCase?.() === 'admin') || (tokenRole === 'admin');
 
 
 
@@ -283,6 +298,8 @@ const Settings: React.FC = () => {
         setTimeout(() => {
           navigate('/login');
         }, 1500);
+      } else if (error.response?.status === 403) {
+        showSnackbar('无权限查看模型列表', 'error');
       } else {
         showSnackbar('获取AI模型列表失败', 'error');
       }
@@ -385,11 +402,48 @@ const Settings: React.FC = () => {
 
   const handleSaveModel = async () => {
     try {
+      // 基本校验与清洗
+      const payload = { ...formData };
+      payload.api_base_url = (payload.api_base_url || '').trim();
+      payload.name = (payload as any).name?.trim?.() || payload.name;
+      // 同步给后端字段：model_name
+      (payload as any).model_name = payload.name;
+
+      const missing: string[] = [];
+      if (!payload.name) missing.push('模型名称');
+      if (!payload.model_type) missing.push('模型类型');
+      if (!payload.model_id) missing.push('模型ID');
+
+      // 按类型的必要参数
+      const t = (payload.model_type || '').toLowerCase();
+      if (['openai', 'custom', 'doubao', 'volcengine', 'bytedance'].includes(t)) {
+        if (!payload.api_key) missing.push('API密钥');
+        // openai/custom/doubao 的 base_url 可为空（后端有默认）；azure 必填
+      } else if (['azure', 'azure_openai'].includes(t)) {
+        if (!payload.api_key) missing.push('API密钥');
+        if (!payload.api_base_url) missing.push('API基础URL');
+      }
+
+      if (missing.length) {
+        showSnackbar(`请完善必填项：${missing.join('、')}`, 'error');
+        return;
+      }
+
+      // 简单数值范围检查（避免后端 400）
+      const numInRange = (v: any, min: number, max: number) =>
+        typeof v === 'number' && !Number.isNaN(v) && v >= min && v <= max;
+      if (payload.temperature !== undefined && !numInRange(payload.temperature, 0, 2)) {
+        showSnackbar('温度应在 0-2 之间', 'error'); return;
+      }
+      if (payload.top_p !== undefined && !numInRange(payload.top_p, 0, 1)) {
+        showSnackbar('Top P 应在 0-1 之间', 'error'); return;
+      }
+
       if (editingModel) {
-        await settingsApi.updateAIModel(editingModel.id, formData);
+        await settingsApi.updateAIModel(editingModel.id, payload);
         showSnackbar('AI模型更新成功', 'success');
       } else {
-        await settingsApi.createAIModel(formData);
+        await settingsApi.createAIModel(payload);
         showSnackbar('AI模型创建成功', 'success');
       }
       handleCloseDialog();
@@ -397,8 +451,19 @@ const Settings: React.FC = () => {
       fetchSystemInfo();
     } catch (error: any) {
       console.error('AI模型操作失败:', error);
-      const errorMessage = error.response?.data?.message || error.message || (editingModel ? 'AI模型更新失败' : 'AI模型创建失败');
-      showSnackbar(errorMessage, 'error');
+      if (error?.response?.status === 403) {
+        showSnackbar('无权限执行该操作，请联系管理员', 'error');
+        return;
+      }
+      const data = error?.response?.data;
+      const errMsg =
+        data?.message ||
+        data?.error ||
+        data?.detail ||
+        (typeof data === 'string' ? data : (data ? JSON.stringify(data) : null)) ||
+        error?.message ||
+        (editingModel ? 'AI模型更新失败' : 'AI模型创建失败');
+      showSnackbar(errMsg, 'error');
     }
   };
 
@@ -409,7 +474,11 @@ const Settings: React.FC = () => {
         showSnackbar('AI模型删除成功', 'success');
         fetchModels();
         fetchSystemInfo();
-      } catch (error) {
+      } catch (error: any) {
+        if (error?.response?.status === 403) {
+          showSnackbar('无权限执行该操作，请联系管理员', 'error');
+          return;
+        }
         showSnackbar('AI模型删除失败', 'error');
       }
     }
@@ -418,23 +487,43 @@ const Settings: React.FC = () => {
   const handleTestModel = async (modelId: string) => {
     try {
       setTestingModel(modelId);
-      const response = await settingsApi.testAIModel(modelId);
-      showSnackbar('AI模型测试成功', 'success');
-    } catch (error) {
-      showSnackbar('AI模型测试失败', 'error');
+      const response = await settingsApi.testAIModel(modelId, { prompt: 'ping' });
+      const okMsg = response?.data?.message || 'AI模型测试成功';
+      showSnackbar(okMsg, 'success');
+    } catch (error: any) {
+      if (error?.response?.status === 403) {
+        showSnackbar('无权限执行该操作，请联系管理员', 'error');
+        return;
+      }
+      const errMsg =
+        error?.response?.data?.message ||
+        error?.response?.data?.error ||
+        error?.message ||
+        'AI模型测试失败';
+      showSnackbar(errMsg, 'error');
     } finally {
       setTestingModel(null);
     }
   };
 
-  const handleSetDefault = async (modelId: string) => {
+  const handleToggleDefault = async (model: AIModel) => {
     try {
-      await settingsApi.setDefaultAIModel(modelId);
-      showSnackbar('默认模型设置成功', 'success');
+      if (model.is_default) {
+        const resp = await settingsApi.unsetDefaultAIModel(model.id);
+        showSnackbar(resp?.data?.message || '已取消默认模型', 'success');
+      } else {
+        const resp = await settingsApi.setDefaultAIModel(model.id);
+        showSnackbar(resp?.data?.message || '默认模型设置成功', 'success');
+      }
       fetchModels();
       fetchSystemInfo();
-    } catch (error) {
-      showSnackbar('默认模型设置失败', 'error');
+    } catch (error: any) {
+      if (error?.response?.status === 403) {
+        showSnackbar('无权限执行该操作，请联系管理员', 'error');
+        return;
+      }
+      const errMsg = error?.response?.data?.message || (model.is_default ? '取消默认失败' : '默认模型设置失败');
+      showSnackbar(errMsg, 'error');
     }
   };
 
@@ -445,6 +534,10 @@ const Settings: React.FC = () => {
       fetchModels();
       fetchSystemInfo();
     } catch (error: any) {
+      if (error?.response?.status === 403) {
+        showSnackbar('无权限执行该操作，请联系管理员', 'error');
+        return;
+      }
       const errorMessage = error.response?.data?.message || '模型状态切换失败';
       showSnackbar(errorMessage, 'error');
     }
@@ -463,6 +556,7 @@ const Settings: React.FC = () => {
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tabs value={tabValue} onChange={handleTabChange}>
           <Tab label="AI模型管理" />
+          <Tab label="OCR解析" />
           <Tab label="系统信息" />
           <Tab label="主题与语言" icon={<PaletteIcon />} />
           {isAdmin && <Tab label="学科初始化" />}
@@ -481,13 +575,15 @@ const Settings: React.FC = () => {
             >
               刷新
             </Button>
-            <Button
-              variant="contained"
-              startIcon={<AddIcon />}
-              onClick={() => handleOpenDialog()}
-            >
-              添加模型
-            </Button>
+            {isAdmin && (
+              <Button
+                variant="contained"
+                startIcon={<AddIcon />}
+                onClick={() => handleOpenDialog()}
+              >
+                添加模型
+              </Button>
+            )}
           </Box>
         </Box>
 
@@ -514,11 +610,10 @@ const Settings: React.FC = () => {
                       )}
                     </Typography>
                       <Box>
-                        <Tooltip title={model.is_default ? '已是默认模型' : '设为默认模型'}>
+                        <Tooltip title={model.is_default ? '取消默认' : '设为默认模型'}>
                           <IconButton
                             size="small"
-                            onClick={() => handleSetDefault(model.id)}
-                            disabled={model.is_default}
+                            onClick={() => handleToggleDefault(model)}
                           >
                             {model.is_default ? <StarIcon color="primary" /> : <StarBorderIcon />}
                           </IconButton>
@@ -558,37 +653,41 @@ const Settings: React.FC = () => {
                     </Typography>
 
                     <Box sx={{ mt: 2, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                      <Button
-                        size="small"
-                        startIcon={testingModel === model.id ? <CircularProgress size={16} /> : <TestIcon />}
-                        onClick={() => handleTestModel(model.id)}
-                        disabled={testingModel === model.id || !model.is_active}
-                      >
-                        测试
-                      </Button>
-                      <Button
-                        size="small"
-                        startIcon={<EditIcon />}
-                        onClick={() => handleOpenDialog(model)}
-                      >
-                        编辑
-                      </Button>
-                      <Button
-                        size="small"
-                        color={model.is_active ? 'warning' : 'success'}
-                        onClick={() => handleToggleActive(model.id)}
-                      >
-                        {model.is_active ? '禁用' : '启用'}
-                      </Button>
-                      <Button
-                        size="small"
-                        color="error"
-                        startIcon={<DeleteIcon />}
-                        onClick={() => handleDeleteModel(model.id)}
-                        disabled={model.is_default}
-                      >
-                        删除
-                      </Button>
+                      {isAdmin && (
+                        <>
+                          <Button
+                            size="small"
+                            startIcon={testingModel === model.id ? <CircularProgress size={16} /> : <TestIcon />}
+                            onClick={() => handleTestModel(model.id)}
+                            disabled={testingModel === model.id || !model.is_active}
+                          >
+                            测试
+                          </Button>
+                          <Button
+                            size="small"
+                            startIcon={<EditIcon />}
+                            onClick={() => handleOpenDialog(model)}
+                          >
+                            编辑
+                          </Button>
+                          <Button
+                            size="small"
+                            color={model.is_active ? 'warning' : 'success'}
+                            onClick={() => handleToggleActive(model.id)}
+                          >
+                            {model.is_active ? '禁用' : '启用'}
+                          </Button>
+                          <Button
+                            size="small"
+                            color="error"
+                            startIcon={<DeleteIcon />}
+                            onClick={() => handleDeleteModel(model.id)}
+                            disabled={model.is_default}
+                          >
+                            删除
+                          </Button>
+                        </>
+                      )}
                     </Box>
                   </CardContent>
                 </Card>
@@ -599,6 +698,10 @@ const Settings: React.FC = () => {
       </TabPanel>
 
       <TabPanel value={tabValue} index={1}>
+        <OcrSettings />
+      </TabPanel>
+
+      <TabPanel value={tabValue} index={2}>
         <Typography variant="h6" gutterBottom sx={{ fontWeight: 'var(--heading-font-weight)', color: 'var(--heading-color)', fontFamily: 'var(--font-family-primary)' }}>
           系统信息
         </Typography>
@@ -648,12 +751,12 @@ const Settings: React.FC = () => {
       </TabPanel>
 
       {/* 主题与语言设置标签页 */}
-      <TabPanel value={tabValue} index={2}>
+      <TabPanel value={tabValue} index={3}>
         <ThemeLanguageSettings />
       </TabPanel>
 
       {/* 学科初始化标签页 */}
-        {isAdmin && tabValue === 3 && (
+        {isAdmin && tabValue === 4 && (
           <Box sx={{ mt: 3 }}>
             <Typography variant="h6" gutterBottom>
               <SchoolIcon sx={{ mr: 1, verticalAlign: 'middle' }} />
@@ -883,7 +986,7 @@ const Settings: React.FC = () => {
                       border: '1px solid var(--block-success-border)', 
                       borderRadius: 'var(--border-radius)' 
                     }}>
-                      {initProgress.completed_subjects.map((subject, index) => (
+                      {initProgress.completed_subjects.map((subject: any, index: number) => (
                         <Chip
                           key={index}
                           label={`${subject.subject_code} - ${subject.name || ''}`}
@@ -920,7 +1023,7 @@ const Settings: React.FC = () => {
                       border: '1px solid var(--block-warning-border)', 
                       borderRadius: 'var(--border-radius)' 
                     }}>
-                      {initProgress.conflicts.map((conflict, index) => (
+                      {initProgress.conflicts.map((conflict: any, index: number) => (
                         <Box key={index} sx={{ 
                           mb: 1, 
                           p: 2, 
@@ -958,7 +1061,7 @@ const Settings: React.FC = () => {
                       border: '1px solid var(--block-error-border)', 
                       borderRadius: 'var(--border-radius)' 
                     }}>
-                      {initProgress.errors.map((error, index) => (
+                      {initProgress.errors.map((error: any, index: number) => (
                         <Box key={index} sx={{ 
                           mb: 1, 
                           p: 2, 
@@ -1243,6 +1346,7 @@ const Settings: React.FC = () => {
         open={snackbar.open}
         autoHideDuration={6000}
         onClose={() => setSnackbar(prev => ({ ...prev, open: false }))}
+        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
       >
         <Alert
           onClose={() => setSnackbar(prev => ({ ...prev, open: false }))}

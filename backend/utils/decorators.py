@@ -34,24 +34,25 @@ def admin_required(f):
     @jwt_required()
     def decorated_function(*args, **kwargs):
         try:
-            # 获取当前用户信息
-            current_user_info = get_jwt_identity()
-            
-            # 处理JWT payload格式
-            if isinstance(current_user_info, dict):
-                current_user_id = current_user_info.get('user_id')
-                user_role = current_user_info.get('role')
-            else:
-                current_user_id = current_user_info
-                user_role = None
+            # 优先从 JWT claims 读取
+            claims = get_jwt()
+            current_user_id = claims.get('user_id') or get_jwt_identity()
+            user_role = claims.get('role')
             
             user = User.query.get(current_user_id)
             
             if not user:
                 return error_response("用户不存在", 401)
             
-            # 检查是否是管理员（优先使用JWT中的角色信息）
-            is_admin = user_role == 'admin' if user_role else user.is_admin
+            # 检查是否是管理员（优先使用JWT中的角色信息，兼容多种写法）
+            norm_role = (user_role or getattr(user, 'role', None) or '').strip().lower()
+            is_admin = False
+            if norm_role in {'admin', 'administrator', 'superadmin', 'root'}:
+                is_admin = True
+            elif getattr(user, 'is_admin', False):
+                is_admin = True
+            elif getattr(user, 'username', '').strip().lower() == 'admin':
+                is_admin = True
             if not is_admin:
                 return error_response("需要管理员权限", 403)
             
@@ -78,16 +79,10 @@ def tenant_required(f):
     @jwt_required()
     def decorated_function(*args, **kwargs):
         try:
-            # 获取当前用户信息
-            current_user_info = get_jwt_identity()
-            
-            # 处理JWT payload格式
-            if isinstance(current_user_info, dict):
-                current_user_id = current_user_info.get('user_id')
-                tenant_id = current_user_info.get('tenant_id')
-            else:
-                current_user_id = current_user_info
-                tenant_id = None
+            # 优先从 JWT claims 读取
+            claims = get_jwt()
+            current_user_id = claims.get('user_id') or get_jwt_identity()
+            tenant_id = claims.get('tenant_id')
             
             user = User.query.get(current_user_id)
             
@@ -129,29 +124,19 @@ def role_required(*roles):
         @jwt_required()
         def decorated_function(*args, **kwargs):
             try:
-                # 获取当前用户信息
-                current_user_info = get_jwt_identity()
-                
-                # 如果是字典格式，提取user_id
-                if isinstance(current_user_info, dict):
-                    current_user_id = current_user_info.get('user_id')
-                    user_role = current_user_info.get('role')
-                else:
-                    current_user_id = current_user_info
-                    user = User.query.get(current_user_id)
-                    if not user:
-                        return error_response("用户不存在", 401)
-                    user_role = user.role
+                # 优先从 JWT claims 读取
+                claims = get_jwt()
+                current_user_id = claims.get('user_id') or get_jwt_identity()
+                user_role = claims.get('role')
+                user = User.query.get(current_user_id)
+                if not user:
+                    return error_response("用户不存在", 401)
+                if user_role is None:
+                    user_role = getattr(user, 'role', None) or ('admin' if getattr(user, 'is_admin', False) else None)
                 
                 # 检查用户角色
                 if user_role not in roles:
                     return error_response(f"需要以下角色之一: {', '.join(roles)}", 403)
-                
-                # 如果需要用户对象，从数据库获取
-                if isinstance(current_user_info, dict):
-                    user = User.query.get(current_user_id)
-                    if not user:
-                        return error_response("用户不存在", 401)
                 
                 # 将用户信息添加到全局变量
                 g.current_user = user

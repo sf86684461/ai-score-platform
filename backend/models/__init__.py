@@ -27,6 +27,7 @@ from .exam import ExamSession, TimeAllocation, ScoringStrategy, ExamAnalytics
 from .tracking import LearningMetric, PerformanceSnapshot, LearningReport, GoalTracking, FeedbackRecord
 from .document import Document, DocumentCategory, DocumentPage, DocumentAnnotation, DocumentAnalysis
 from .ppt_template import PPTTemplate
+from .conversation import Conversation, ConversationMessage
 
 __all__ = [
     'Tenant', 'User', 'UserProfile',
@@ -40,5 +41,6 @@ __all__ = [
     'ExamSession', 'TimeAllocation', 'ScoringStrategy', 'ExamAnalytics',
     'LearningMetric', 'PerformanceSnapshot', 'LearningReport', 'GoalTracking', 'FeedbackRecord',
     'Document', 'DocumentCategory', 'DocumentPage', 'DocumentAnnotation', 'DocumentAnalysis',
-    'PPTTemplate'
+    'PPTTemplate',
+    'Conversation', 'ConversationMessage'
 ]

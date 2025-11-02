@@ -14,12 +14,9 @@ License: Apache License 2.0
 
 import json
 import base64
-import requests
 from datetime import datetime
 from typing import Dict, List, Any, Optional
-from PIL import Image
 import io
-import pytesseract
 from utils.database import db
 from models.user import User
 from models.diagnosis import DiagnosisReport, WeaknessPoint
@@ -77,7 +74,8 @@ class AIAssistantService:
         }
     
     def chat_with_user(self, user_id: str, message: str, context: Optional[Dict] = None, 
-                      model_id: Optional[str] = None, template_id: Optional[str] = None) -> Dict[str, Any]:
+                      model_id: Optional[str] = None, template_id: Optional[str] = None,
+                      attachments: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
         与用户进行智能对话
         
@@ -104,6 +102,126 @@ class AIAssistantService:
             
             # 构建对话提示词（包含综合数据信息）
             system_prompt = self._build_comprehensive_chat_prompt(user_profile, context, comprehensive_data)
+
+            # 解析附件内容并注入到提示词（最多3个附件）
+            try:
+                import os, re
+                attachments_text = ""
+                images_text = ""
+                images_data_urls = []
+                if attachments:
+                    for att in attachments[:3]:
+                        url = att.get('url', '')
+                        filename = att.get('filename', '')
+                        mime = (att.get('mime') or '').lower()
+
+                        # 1) 内部图片：/api/ai-assistant/files/<date>/<filename>
+                        m_img = re.match(r"^/api/ai-assistant/files/([^/]+)/(.+)$", url or "")
+                        if m_img or (mime.startswith("image/")):
+                            try:
+                                if m_img:
+                                    date_dir, fname = m_img.group(1), m_img.group(2)
+                                    base_dir_img = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads", "pages", date_dir))
+                                    file_path_img = os.path.abspath(os.path.join(base_dir_img, fname))
+                                else:
+                                    # 若无内部URL匹配但mime为image，仍给出占位说明
+                                    images_text += f"\n- {filename}: {url}\n[外部图片链接，未自动解析]\n"
+                                    continue
+
+                                # 尝试读取为base64 data URL，供多模态直传
+                                try:
+                                    import mimetypes, base64 as _b64
+                                    mime_guess = mimetypes.guess_type(file_path_img)[0] or "image/jpeg"
+                                    with open(file_path_img, "rb") as _fb:
+                                        b64 = _b64.b64encode(_fb.read()).decode("utf-8")
+                                        images_data_urls.append(f"data:{mime_guess};base64,{b64}")
+                                except Exception as enc_err:
+                                    logger.warning(f"图片base64编码失败: {enc_err}")
+                                
+                                # OCR 提取（兜底）
+                                ocr_text = ""
+                                try:
+                                    from PIL import Image as _PILImage  # 动态导入
+                                    import pytesseract as _tess
+                                    with _PILImage.open(file_path_img) as im:
+                                        ocr_text = _tess.image_to_string(im, lang='chi_sim+eng') or ""
+                                except Exception as ocr_err:
+                                    logger.warning(f"OCR失败: {ocr_err}")
+                                    ocr_text = ""
+
+                                # 回退：若OCR为空，给出占位描述
+                                if not (ocr_text or "").strip():
+                                    ocr_summary = "[未识别到有效文字内容]"
+                                else:
+                                    ocr_summary = ocr_text.strip()
+
+                                images_text += f"\n- {filename}: {url}\n{ocr_summary[:800]}\n"
+                                continue
+                            except Exception as e_img:
+                                logger.warning(f"图片解析失败: {e_img}")
+                                images_text += f"\n- {filename}: {url}\n[图片解析失败]\n"
+                                continue
+
+                        # 2) 内部文档：/api/ai-assistant/doc-files/<date>/<filename>
+                        m_doc = re.match(r"^/api/ai-assistant/doc-files/([^/]+)/(.+)$", url or "")
+                        if m_doc:
+                            date_dir, fname = m_doc.group(1), m_doc.group(2)
+                            base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads", "documents", date_dir))
+                            file_path = os.path.abspath(os.path.join(base_dir, fname))
+                            extracted = ""
+                            ext = (os.path.splitext(fname)[1] or "").lower()
+
+                            try:
+                                if ext == ".pdf":
+                                    try:
+                                        from PyPDF2 import PdfReader  # 动态导入
+                                        with open(file_path, "rb") as f:
+                                            reader = PdfReader(f)
+                                            texts = []
+                                            for page in reader.pages[:3]:
+                                                try:
+                                                    texts.append(page.extract_text() or "")
+                                                except Exception:
+                                                    texts.append("")
+                                            extracted = "\n".join(texts)
+                                    except Exception as e:
+                                        extracted = f"[无法解析PDF: {e}]"
+                                elif ext == ".docx":
+                                    try:
+                                        from docx import Document  # 动态导入
+                                        doc = Document(file_path)
+                                        extracted = "\n".join(p.text for p in doc.paragraphs)[:2000]
+                                    except Exception as e:
+                                        extracted = f"[无法解析DOCX: {e}]"
+                                elif ext == ".xlsx":
+                                    try:
+                                        from openpyxl import load_workbook  # 动态导入
+                                        wb = load_workbook(file_path, read_only=True, data_only=True)
+                                        ws = wb.worksheets[0]
+                                        cells = []
+                                        for row in ws.iter_rows(min_row=1, max_row=50, values_only=True):
+                                            cells.append(" ".join(str(c) for c in row if c is not None))
+                                        extracted = "\n".join(cells)
+                                    except Exception as e:
+                                        extracted = f"[无法解析XLSX: {e}]"
+                                else:
+                                    extracted = f"[附件类型不支持自动解析: {ext}]"
+                            except Exception as e:
+                                extracted = f"[附件读取失败: {e}]"
+
+                            attachments_text += f"\n- {filename}: {url}\n{(extracted or '')[:1000]}\n"
+                            continue
+
+                        # 3) 其它外部链接占位
+                        attachments_text += f"\n- {filename}: {url}\n[外部链接，未自动解析]\n"
+
+                # 将图片/文档解析内容分别注入，顺序：图片在前，文档在后
+                if images_text:
+                    system_prompt += "\n\n来自用户图片的内容（OCR截取，可能不完整）：\n" + images_text
+                if attachments_text:
+                    system_prompt += "\n\n参考附件内容（截取）：\n" + attachments_text
+            except Exception as e:
+                logger.warning(f"附件解析注入失败: {e}")
             
             # 调用大模型生成回复
             full_prompt = f"{system_prompt}\n\n用户: {message}\n\n高小分:"
@@ -112,11 +230,13 @@ class AIAssistantService:
                 prompt=full_prompt,
                 max_tokens=500,
                 temperature=0.7,
-                model_name=model_id
+                model_name=model_id,
+                images=images_data_urls if 'images_data_urls' in locals() and images_data_urls else None
             )
             
             return {
                 "success": True,
+                "reply": response,
                 "response": response,
                 "assistant_name": self.assistant_name,
                 "model_used": model_id or "default",
@@ -129,6 +249,7 @@ class AIAssistantService:
             logger.error(f"AI助理对话失败: {str(e)}")
             return {
                 "success": False,
+                "reply": "抱歉，我现在有点忙，请稍后再试。",
                 "response": "抱歉，我现在有点忙，请稍后再试。",
                 "error": str(e)
             }
@@ -147,10 +268,16 @@ class AIAssistantService:
         try:
             # 解码图片
             image_bytes = base64.b64decode(image_data)
-            image = Image.open(io.BytesIO(image_bytes))
-            
-            # OCR识别文字
-            extracted_text = pytesseract.image_to_string(image, lang='chi_sim+eng')
+            # 动态导入，避免顶层依赖问题
+            try:
+                from PIL import Image as _PILImage  # type: ignore
+                import pytesseract as _tess  # type: ignore
+                image = _PILImage.open(io.BytesIO(image_bytes))
+                # OCR识别文字
+                extracted_text = _tess.image_to_string(image, lang='chi_sim+eng')
+            except Exception as _e:
+                logger.warning(f"OCR依赖或处理失败: {_e}")
+                extracted_text = ""
             
             # 如果没有识别到文字，尝试描述图片内容
             if not extracted_text.strip():

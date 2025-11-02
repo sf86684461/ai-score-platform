@@ -50,6 +50,18 @@ import KnowledgeGraphEditor from './KnowledgeGraphEditor/KnowledgeGraphEditor';
 const { Option } = Select;
 const { Title, Text, Paragraph } = Typography;
 
+// 关系键到中文标签映射
+const RELATION_LABELS: Record<string, string> = {
+  contains: '包含',
+  hierarchy: '层级',
+  semantic: '语义',
+  relation: '关系',
+  prerequisite: '前置依赖',
+  similar: '相似',
+  applies_to: '应用',
+  co_topic: '同主题'
+};
+
 // 扩展的节点接口，支持AI助理内容
 interface GraphNode extends d3.SimulationNodeDatum {
   id: string;
@@ -70,9 +82,10 @@ interface GraphNode extends d3.SimulationNodeDatum {
 interface GraphLink {
   source: string | GraphNode;
   target: string | GraphNode;
-  type: 'hierarchy' | 'relation' | 'semantic';
+  type: 'hierarchy' | 'relation' | 'semantic' | string;
   strength: number;
   label?: string;
+  relation?: string;
 }
 
 interface KnowledgeGraphData {
@@ -118,6 +131,12 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
   const [currentGraphType, setCurrentGraphType] = useState(graphType);
   const [layoutType, setLayoutType] = useState<'force' | 'hierarchical' | 'circular'>('force');
   const [selectedNodes, setSelectedNodes] = useState<Set<string>>(new Set());
+  const [showHierarchyEdges, setShowHierarchyEdges] = useState<boolean>(true);
+  const [visibleRelations, setVisibleRelations] = useState<Set<string>>(new Set([
+    'hierarchy', 'relation', 'semantic', 'contains', 'prerequisite', 'similar', 'applies_to', 'co_topic'
+  ]));
+  // “全部学科”总览根节点显示开关
+  const [showGlobalRoot, setShowGlobalRoot] = useState<boolean>(true);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [mergeModalVisible, setMergeModalVisible] = useState(false);
   const [mergeTitle, setMergeTitle] = useState('');
@@ -182,6 +201,22 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
     };
   }, [graphData, layoutType, fullscreen]);
 
+  // 当“显示层级边”或关系筛选变化时，强制重新渲染并重启仿真
+  useEffect(() => {
+    if (!svgRef.current || !graphData) return;
+    if (simulationRef.current) {
+      simulationRef.current.stop();
+    }
+    renderGraph();
+  }, [showHierarchyEdges, visibleRelations]);
+
+  // “显示总览根节点”变化时，重新获取并构建图数据（以便注入/移除总览根节点）
+  useEffect(() => {
+    if (!graphData) return;
+    fetchKnowledgeGraphData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showGlobalRoot]);
+
   const fetchSubjects = async () => {
     try {
       const subjects = await getSubjects();
@@ -193,6 +228,92 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
     } catch (error) {
       console.error('Failed to fetch subjects:', error);
     }
+  };
+
+  // 聚合“全部学科”为整体图：注入总览根节点并连接各学科中心
+  const augmentAllSubjectsGraph = (data: KnowledgeGraphData): KnowledgeGraphData => {
+    if (!data || !data.nodes) return data;
+
+    // 依据 subject_name 分组
+    const bySubject = new Map<string, GraphNode[]>();
+    data.nodes.forEach(n => {
+      const key = n.subject_name || '未知学科';
+      if (!bySubject.has(key)) bySubject.set(key, []);
+      bySubject.get(key)!.push(n);
+    });
+
+    const nodes = [...data.nodes];
+    const edges = [...data.edges];
+
+    // 找到已有的“学科中心”节点（type==='subject'）
+    const subjectCenters = new Map<string, GraphNode>();
+    nodes.filter(n => n.type === 'subject').forEach(n => {
+      const key = n.name || n.subject_name || '未知学科';
+      subjectCenters.set(key, n);
+    });
+
+    // 确保每个学科都有一个中心节点
+    let subjectIdx = 0;
+    bySubject.forEach((groupNodes, subjectName) => {
+      if (!subjectCenters.has(subjectName)) {
+        const id = `subject_all_${subjectIdx++}`;
+        const center: GraphNode = {
+          id,
+          name: subjectName,
+          type: 'subject',
+          level: 0,
+          content: `学科：${subjectName}\n节点数：${groupNodes.length}`,
+          subject_name: subjectName
+        };
+        subjectCenters.set(subjectName, center);
+        nodes.push(center);
+
+        // 连接到该学科内的若干代表性节点（优先章节/知识点）
+        const representatives = groupNodes
+          .filter(n => n.type === 'chapter' || n.type === 'knowledge_point')
+          .slice(0, 8);
+        const fallback = representatives.length > 0 ? representatives : groupNodes.slice(0, 5);
+        fallback.forEach(rep => {
+          edges.push({
+            source: center.id,
+            target: rep.id,
+            type: 'hierarchy',
+            strength: 1,
+            label: '包含',
+            relation: 'contains'
+          });
+        });
+      }
+    });
+
+    // 注入总览根节点
+    const rootId = 'all_subjects_root';
+    if (!nodes.some(n => n.id === rootId)) {
+      nodes.push({
+        id: rootId,
+        name: '全部学科',
+        type: 'subject',
+        level: 0,
+        content: '跨学科总览根节点'
+      });
+    }
+
+    // 连接总览根节点到各学科中心
+    Array.from(subjectCenters.values()).forEach(center => {
+      if (!edges.some(e => (typeof e.source === 'object' ? e.source.id : e.source) === rootId &&
+                           (typeof e.target === 'object' ? e.target.id : e.target) === center.id)) {
+        edges.push({
+          source: rootId,
+          target: center.id,
+          type: 'hierarchy',
+          strength: 1,
+          label: '包含',
+          relation: 'contains'
+        });
+      }
+    });
+
+    return { nodes, edges };
   };
 
   const fetchKnowledgeGraphData = async () => {
@@ -281,6 +402,9 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
       }
       
       console.log('🔄 fetchKnowledgeGraphData - Final data to set:', data);
+      if (currentSubjectId === 'all' && showGlobalRoot) {
+        data = augmentAllSubjectsGraph(data);
+      }
       setGraphData(data);
     } catch (error) {
       console.error('Failed to fetch knowledge graph:', error);
@@ -393,7 +517,8 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
           target: contentNode.id,
           type: 'hierarchy',
           strength: 1,
-          label: '包含'
+          label: '包含',
+          relation: 'contains'
         });
       });
     });
@@ -424,7 +549,8 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
               target: tagNodes[j].id,
               type: 'semantic',
               strength: 0.5,
-              label: tag
+              label: tag,
+              relation: 'semantic'
             });
           }
         }
@@ -440,11 +566,15 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
     const edges: GraphLink[] = [];
 
     data.forEach(graph => {
+      // 学科命名空间，避免“全部学科”时不同学科节点/边ID冲突
+      const nsRaw = graph.subject_id || graph.subjectId || graph.subject_code || graph.subjectCode || graph.subject_name || graph.subjectName || (graph.subject && (graph.subject.id || graph.subject.code || graph.subject.name)) || 'all';
+      const ns = String(nsRaw).replace(/\s+/g, '_');
+      const nsPrefix = prefix ? `${prefix}_${ns}_` : `${ns}_`;
       // 处理图谱中的节点
       if (graph.nodes && Array.isArray(graph.nodes)) {
         graph.nodes.forEach((node: any) => {
           const graphNode: GraphNode = {
-            id: prefix ? `${prefix}_${node.id}` : (node.id || `node_${nodes.length}`),
+            id: `${nsPrefix}${node.id || ('node_' + nodes.length)}`,
             name: node.name || node.label || '未命名节点',
             type: node.type || 'knowledge_point',
             level: node.level || 1,
@@ -463,12 +593,15 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
       // 处理图谱中的边
       if (graph.edges && Array.isArray(graph.edges)) {
         graph.edges.forEach((edge: any) => {
+          const relation: string | undefined = edge.relation || edge.type;
+          const mappedType = edge.type ? edge.type : (relation === 'contains' ? 'hierarchy' : 'relation');
           const graphEdge: GraphLink = {
-            source: prefix ? `${prefix}_${edge.source || edge.from}` : (edge.source || edge.from),
-            target: prefix ? `${prefix}_${edge.target || edge.to}` : (edge.target || edge.to),
-            type: edge.type || 'relation',
+            source: `${nsPrefix}${edge.source || edge.from}`,
+            target: `${nsPrefix}${edge.target || edge.to}`,
+            type: mappedType,
             strength: edge.strength || edge.weight || 1,
-            label: edge.label || edge.name
+            label: edge.label || edge.name || (relation === 'contains' ? '包含' : undefined),
+            relation
           };
           edges.push(graphEdge);
         });
@@ -529,16 +662,27 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
 
     svg.call(zoom);
 
+    // 关系可视过滤
+    const isVisibleEdge = (e: GraphLink) => {
+      const rel = e.relation || e.type || 'relation';
+      if (!visibleRelations.has(rel)) return false;
+      if (!showHierarchyEdges && (rel === 'contains' || e.type === 'hierarchy')) return false;
+      return true;
+    };
+
+    const filteredEdges = graphData.edges.filter(isVisibleEdge);
+
     // 创建力导向图模拟
     let simulation: d3.Simulation<GraphNode, GraphLink>;
     
     if (layoutType === 'force') {
       simulation = d3.forceSimulation<GraphNode>(graphData.nodes)
-        .force('link', d3.forceLink<GraphNode, GraphLink>(graphData.edges)
+        .force('link', d3.forceLink<GraphNode, GraphLink>(filteredEdges)
           .id(d => d.id)
           .distance(d => {
-            if (d.type === 'hierarchy') return 80;
-            if (d.type === 'semantic') return 120;
+            const rel = (d as any).relation || d.type;
+            if (rel === 'contains' || d.type === 'hierarchy') return 80;
+            if (rel === 'semantic' || d.type === 'semantic') return 120;
             return 100;
           })
           .strength(d => d.strength)
@@ -694,14 +838,14 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
     const links = g.append('g')
       .attr('class', 'links')
       .selectAll('line')
-      .data(graphData.edges)
+      .data(filteredEdges)
       .enter().append('line')
       .attr('stroke', d => {
         if (d.type === 'hierarchy') return '#999';
         if (d.type === 'semantic') return '#52c41a';
         return '#d9d9d9';
       })
-      .attr('stroke-opacity', 0.6)
+      .attr('stroke-opacity', d => isVisibleEdge(d) ? 0.6 : 0.05)
       .attr('stroke-width', d => {
         if (d.type === 'hierarchy') return 2;
         if (d.type === 'semantic') return 1;
@@ -713,12 +857,12 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
     const linkLabels = g.append('g')
       .attr('class', 'link-labels')
       .selectAll('text')
-      .data(graphData.edges.filter(d => d.label))
+      .data(filteredEdges.filter(d => d.label))
       .enter().append('text')
       .attr('text-anchor', 'middle')
       .attr('font-size', '10px')
       .attr('fill', '#666')
-      .text(d => d.label || '');
+      .text(d => isVisibleEdge(d) ? (d.label || '') : '');
 
     // 创建节点组
     const nodeGroups = g.append('g')
@@ -1282,6 +1426,36 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
           {fullscreen ? '退出全屏' : '全屏'}
         </Button>
 
+        {/* 显示层级边开关 */}
+        <Tooltip title="切换层级边（包含关系）的显示">
+          <Space>
+            <Text>显示层级边</Text>
+            <Switch checked={showHierarchyEdges} onChange={setShowHierarchyEdges} />
+          </Space>
+        </Tooltip>
+
+        {/* 显示总览根节点开关（仅“全部学科”时生效） */}
+        <Tooltip title="在“全部学科”时显示一个总览根节点，把各学科连接起来">
+          <Space>
+            <Text>显示总览根节点</Text>
+            <Switch checked={showGlobalRoot} onChange={setShowGlobalRoot} />
+          </Space>
+        </Tooltip>
+
+        {/* 边类型过滤（关系维度） */}
+        <Select
+          mode="multiple"
+          value={Array.from(visibleRelations)}
+          onChange={(vals: string[]) => setVisibleRelations(new Set(vals))}
+          style={{ minWidth: 260 }}
+          placeholder="选择要显示的边关系类型"
+          maxTagCount="responsive"
+        >
+          {['contains','hierarchy','semantic','relation','prerequisite','similar','applies_to','co_topic'].map(rel => (
+            <Option key={rel} value={rel}>{RELATION_LABELS[rel] || rel}</Option>
+          ))}
+        </Select>
+
         <Divider type="vertical" />
 
         <Tooltip title={multiSelectMode ? '退出多选模式' : '进入多选模式，可选择多个AI助理内容节点进行合并'}>
@@ -1442,7 +1616,8 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
         <Dropdown
           open={contextMenuVisible}
           menu={getContextMenuItems(contextMenuNode)}
-          trigger={['contextMenu']}
+          getPopupContainer={() => document.body}
+          destroyPopupOnHide
           onOpenChange={(visible) => {
             if (!visible) {
               setContextMenuVisible(false);
@@ -1455,10 +1630,13 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
               position: 'fixed',
               left: contextMenuPosition.x,
               top: contextMenuPosition.y,
-              width: 1,
-              height: 1,
-              pointerEvents: 'none'
+              width: 2,
+              height: 2,
+              // 重要：保持为可交互元素，避免定位时获取不到真实 DOM
+              pointerEvents: 'auto'
             }}
+            tabIndex={-1}
+            aria-hidden="true"
           />
         </Dropdown>
       )}
@@ -1484,6 +1662,7 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
         <Modal
           title="管理标签"
           open={tagModalVisible}
+          destroyOnHidden
           onOk={handleSaveTagChanges}
           onCancel={() => {
             setTagModalVisible(false);
@@ -1548,6 +1727,7 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
          <Modal
            title="移动节点"
            open={moveModalVisible}
+           destroyOnHidden
            onOk={handleExecuteMove}
            onCancel={() => {
              setMoveModalVisible(false);
@@ -1594,6 +1774,7 @@ const InteractiveKnowledgeGraph: React.FC<InteractiveKnowledgeGraphProps> = ({
          <Modal
            title="合并节点"
            open={mergeModalVisible}
+           destroyOnHidden
            onOk={handleExecuteMerge}
            onCancel={() => {
              setMergeModalVisible(false);

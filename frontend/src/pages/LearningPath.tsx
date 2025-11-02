@@ -17,7 +17,7 @@ import {
   Select,
   DatePicker,
   Slider,
-  message,
+  App as AntdApp,
   Tabs,
   Steps,
   Timeline,
@@ -176,6 +176,7 @@ const mockLearningSteps: LearningStep[] = [
 ];
 
 const LearningPathPage: React.FC = () => {
+  const { modal, message } = AntdApp.useApp();
   const [learningPaths, setLearningPaths] = useState<ExtendedLearningPath[]>(mockLearningPaths);
   const [learningSteps, setLearningSteps] = useState<LearningStep[]>(mockLearningSteps);
   const [selectedPath, setSelectedPath] = useState<ExtendedLearningPath | null>(null);
@@ -230,7 +231,7 @@ const LearningPathPage: React.FC = () => {
   };
 
   const handleDeletePath = (path: ExtendedLearningPath) => {
-    Modal.confirm({
+    modal.confirm({
       title: '确认删除',
       content: `确定要删除学习路径「${path.name}」吗？`,
       onOk: () => {
@@ -245,7 +246,12 @@ const LearningPathPage: React.FC = () => {
       1: '数学',
       2: '物理',
       3: '化学',
-      4: '生物'
+      4: '生物',
+      5: '语文',
+      6: '英语',
+      7: '政治',
+      8: '历史',
+      9: '地理'
     };
     return subjects[subjectId] || '未知科目';
   };
@@ -552,6 +558,11 @@ const LearningPathPage: React.FC = () => {
                   <Option value={2}>物理</Option>
                   <Option value={3}>化学</Option>
                   <Option value={4}>生物</Option>
+                  <Option value={5}>语文</Option>
+                  <Option value={6}>英语</Option>
+                  <Option value={7}>政治</Option>
+                  <Option value={8}>历史</Option>
+                  <Option value={9}>地理</Option>
                 </Select>
               </Form.Item>
             </Col>

@@ -13,7 +13,7 @@ const AdminLogin: React.FC = () => {
     try {
       // 使用预设的管理员凭据登录
       await login({
-        email: 'admin', // 后端使用username字段
+        username: 'admin',
         password: 'admin123'
       });
       message.success('管理员登录成功！');

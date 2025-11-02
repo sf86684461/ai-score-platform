@@ -12,7 +12,6 @@ import {
   Row,
   Col,
   Modal,
-  Form,
   Input,
   Dropdown,
   Popconfirm,
@@ -75,7 +74,7 @@ const KnowledgeGraph: React.FC = () => {
   const [tagModalVisible, setTagModalVisible] = useState(false);
   const [managingTagsGraph, setManagingTagsGraph] = useState<KnowledgeGraphItem | null>(null);
   const [newTag, setNewTag] = useState('');
-  const [form] = Form.useForm();
+
   const [detailDrawerVisible, setDetailDrawerVisible] = useState(false);
   const [selectedGraphForDetail, setSelectedGraphForDetail] = useState<KnowledgeGraphItem | null>(null);
 
@@ -109,6 +108,32 @@ const KnowledgeGraph: React.FC = () => {
   useEffect(() => {
     fetchKnowledgeGraphs();
   }, [selectedSubject, selectedType, selectedYear]);
+
+  // Debug: 最小探测请求（仅当本地存储 DEBUG_TENANT=1 时启用）
+  useEffect(() => {
+    try {
+      const debug = localStorage.getItem('DEBUG_TENANT') === '1';
+      if (!debug) return;
+      const tenantId = localStorage.getItem('tenantId') || '';
+      // eslint-disable-next-line no-console
+      console.debug('[kg] probe start, tenant:', tenantId || '(none)');
+      knowledgeGraphApi.getKnowledgeGraphs({ graphType: 'full_knowledge' })
+        .then((res: any) => {
+          const list = Array.isArray(res?.data) ? res.data : res;
+          const first = (list && list[0]) || {};
+          const nodes = first?.knowledge_graph?.nodes || first?.nodes || [];
+          const edges = first?.knowledge_graph?.edges || first?.edges || [];
+          // eslint-disable-next-line no-console
+          console.debug('[kg] probe ok:', { count: list?.length || 0, nodes: nodes.length || 0, edges: edges.length || 0 });
+        })
+        .catch((err: any) => {
+          // eslint-disable-next-line no-console
+          console.debug('[kg] probe fail:', err?.message || err);
+        });
+    } catch (e) {
+      // no-op
+    }
+  }, []);
 
   const fetchSubjects = async () => {
     try {

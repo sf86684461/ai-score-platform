@@ -51,15 +51,42 @@ const Diagnosis: React.FC = () => {
   const [isStarted, setIsStarted] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  // 模拟数据
-  const subjects = [
-    { id: 1, name: '数学', description: '代数、几何、微积分等' },
-    { id: 2, name: '英语', description: '语法、词汇、阅读理解等' },
-    { id: 3, name: '物理', description: '力学、电磁学、光学等' },
-    { id: 4, name: '化学', description: '有机化学、无机化学等' },
-    { id: 5, name: '生物', description: '细胞生物学、遗传学等' },
-  ];
+  // 学科与题目（从后端获取）
+  const [subjects, setSubjects] = useState<{ id: string; name: string; description?: string }[]>([]);
+  const [questions, setQuestions] = useState<Question[]>([]);
 
+  const QUESTION_COUNT = 10;
+
+  useEffect(() => {
+    // 拉取学科列表
+    const fetchSubjects = async () => {
+      try {
+        const res = await fetch('/api/diagnosis/subjects');
+        const data = await res.json();
+        if (data?.success) {
+          setSubjects(data.data || []);
+        } else if (Array.isArray(data)) {
+          setSubjects(data);
+        }
+      } catch (e) {
+        // 保底：若接口失败，保留最常见九科
+        setSubjects([
+          { id: 'math', name: '数学' },
+          { id: 'chinese', name: '语文' },
+          { id: 'english', name: '英语' },
+          { id: 'physics', name: '物理' },
+          { id: 'chemistry', name: '化学' },
+          { id: 'biology', name: '生物' },
+          { id: 'history', name: '历史' },
+          { id: 'geography', name: '地理' },
+          { id: 'politics', name: '政治' },
+        ]);
+      }
+    };
+    fetchSubjects();
+  }, []);
+
+  // 移除本地 mockQuestions
   const mockQuestions: Question[] = [
     {
       id: 1,
@@ -107,25 +134,45 @@ const Diagnosis: React.FC = () => {
 
   const startDiagnosis = async () => {
     if (!selectedSubject) return;
-    
+
     setLoading(true);
     try {
-      // 模拟API调用
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
+      // 找到选中的学科对象
+      const subjectObj = subjects.find(s => s.id === String(selectedSubject));
+      const subjectName = subjectObj?.name || '数学';
+
+      // 请求后端生成题目
+      const res = await fetch('/api/diagnosis/generate-questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject: subjectName,
+          subject_id: String(selectedSubject),
+          difficulty: 'medium',
+          count: QUESTION_COUNT,
+        }),
+      });
+      const data = await res.json();
+      const qs: Question[] = data?.data?.questions || [];
+
+      if (!qs.length) {
+        throw new Error('未获取到题目');
+      }
+      setQuestions(qs);
+
       const session: DiagnosisSession = {
         id: Date.now(),
         user_id: 1,
         subject_id: selectedSubject,
         status: 'in_progress',
-        total_questions: mockQuestions.length,
+        total_questions: qs.length,
         answered_questions: 0,
         created_at: new Date().toISOString(),
       };
 
       setDiagnosisState({
         session,
-        currentQuestion: mockQuestions[0],
+        currentQuestion: qs[0],
         currentQuestionIndex: 0,
         userAnswers: {},
         timeRemaining: 1800, // 30分钟
@@ -154,10 +201,10 @@ const Diagnosis: React.FC = () => {
 
   const nextQuestion = () => {
     const nextIndex = diagnosisState.currentQuestionIndex + 1;
-    if (nextIndex < mockQuestions.length) {
+    if (nextIndex < questions.length) {
       setDiagnosisState(prev => ({
         ...prev,
-        currentQuestion: mockQuestions[nextIndex],
+        currentQuestion: questions[nextIndex],
         currentQuestionIndex: nextIndex,
       }));
     } else {
@@ -170,7 +217,7 @@ const Diagnosis: React.FC = () => {
     if (prevIndex >= 0) {
       setDiagnosisState(prev => ({
         ...prev,
-        currentQuestion: mockQuestions[prevIndex],
+        currentQuestion: questions[prevIndex],
         currentQuestionIndex: prevIndex,
       }));
     }
@@ -183,14 +230,32 @@ const Diagnosis: React.FC = () => {
       await new Promise(resolve => setTimeout(resolve, 1000));
       
       // 计算结果
-      const correctAnswers = mockQuestions.filter(q => 
-        diagnosisState.userAnswers[q.id] === q.correct_answer
-      ).length;
-      
+      const correctAnswers = questions.filter(q => {
+        const userAnswer = diagnosisState.userAnswers[q.id];
+        if (!userAnswer || !q.correct_answer || !q.options || q.options.length === 0) {
+          return false;
+        }
+
+        // AI返回的正确答案是字母 "A", "B" 等
+        const correctLetter = Array.isArray(q.correct_answer) ? q.correct_answer[0] : q.correct_answer;
+        const letterMap = ['A', 'B', 'C', 'D'];
+        const correctIndex = letterMap.indexOf(correctLetter.toUpperCase());
+
+        if (correctIndex === -1 || correctIndex >= q.options.length) {
+          // 如果AI给出的答案不规范或索引越界，算错
+          return false;
+        }
+
+        // 用户的答案是选项的完整文本
+        const correctOptionText = q.options[correctIndex];
+        
+        return userAnswer === correctOptionText;
+      }).length;
+
       const result: DiagnosisResult = {
         id: Date.now(),
         session_id: diagnosisState.session!.id,
-        overall_score: Math.round((correctAnswers / mockQuestions.length) * 100),
+        overall_score: Math.round((correctAnswers / Math.max(1, questions.length)) * 100),
         knowledge_mastery: { 1: 80, 2: 60, 3: 90 },
         weak_points: [2],
         strong_points: [1, 3],
@@ -310,7 +375,7 @@ const Diagnosis: React.FC = () => {
 
   // 如果诊断已开始，显示题目
   if (isStarted && diagnosisState.currentQuestion) {
-    const progress = ((diagnosisState.currentQuestionIndex + 1) / mockQuestions.length) * 100;
+    const progress = ((diagnosisState.currentQuestionIndex + 1) / Math.max(1, questions.length)) * 100;
     const isAnswered = diagnosisState.userAnswers[diagnosisState.currentQuestion.id] !== undefined;
     
     return (
@@ -321,7 +386,7 @@ const Diagnosis: React.FC = () => {
             <Col>
               <Space>
                 <Text strong>题目进度：</Text>
-                <Text>{diagnosisState.currentQuestionIndex + 1} / {mockQuestions.length}</Text>
+                <Text>{diagnosisState.currentQuestionIndex + 1} / {questions.length}</Text>
               </Space>
             </Col>
             <Col>
@@ -341,8 +406,8 @@ const Diagnosis: React.FC = () => {
           <Space direction="vertical" style={{ width: '100%' }} size="large">
             <div>
               <Space>
-                <Tag color="blue">难度: {diagnosisState.currentQuestion.difficulty}/5</Tag>
-                <Tag color="green">{diagnosisState.currentQuestion.type}</Tag>
+                <Tag color="blue">难度: {diagnosisState.currentQuestion.difficulty_level ?? 3}/5</Tag>
+                <Tag color="green">{diagnosisState.currentQuestion.question_type}</Tag>
               </Space>
             </div>
             
@@ -350,7 +415,7 @@ const Diagnosis: React.FC = () => {
               {diagnosisState.currentQuestionIndex + 1}. {diagnosisState.currentQuestion.content}
             </Title>
             
-            {diagnosisState.currentQuestion.type === 'single_choice' && (
+            {diagnosisState.currentQuestion.question_type === 'single_choice' && (
               <Radio.Group
                 value={diagnosisState.userAnswers[diagnosisState.currentQuestion.id]}
                 onChange={(e) => handleAnswerChange(e.target.value)}
@@ -377,7 +442,7 @@ const Diagnosis: React.FC = () => {
               </Col>
               <Col>
                 <Space>
-                  {diagnosisState.currentQuestionIndex === mockQuestions.length - 1 ? (
+                  {diagnosisState.currentQuestionIndex === questions.length - 1 ? (
                     <Button 
                       type="primary" 
                       onClick={handleSubmitDiagnosis}
@@ -433,15 +498,16 @@ const Diagnosis: React.FC = () => {
                   size="large"
                   value={selectedSubject}
                   onChange={setSelectedSubject}
+                  optionLabelProp="label"
                 >
                   {subjects.map(subject => (
-                    <Option key={subject.id} value={subject.id}>
+                    <Option key={subject.id} value={subject.id as any} label={subject.name}>
                       <Space>
                         <BookOutlined />
                         <div>
                           <div>{subject.name}</div>
                           <Text type="secondary" style={{ fontSize: 12 }}>
-                            {subject.description}
+                            {subject.description || ''}
                           </Text>
                         </div>
                       </Space>

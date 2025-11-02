@@ -154,8 +154,14 @@ def login():
         if not user or not user.check_password(password):
             return error_response('Invalid username or password', 401)
         
-        # 更新最后登录时间
+        # 更新最后登录时间 & 规范管理员角色
         user.last_login_at = datetime.utcnow()
+        # 若为默认管理员账号，强制设为admin角色（防止数据库中role异常导致权限缺失）
+        try:
+            if (user.username or '').strip().lower() == 'admin' or (user.email or '').strip().lower() == 'admin@example.com':
+                user.role = 'admin'
+        except Exception:
+            pass
         db.session.commit()
         
         # 生成JWT令牌
@@ -175,15 +181,25 @@ def login():
 def refresh():
     """刷新访问令牌"""
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        # 现在 identity 是字符串（user_id）
+        user_id = get_jwt_identity()
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
+        role = claims.get('role')
         
         user = User.query.get(user_id)
         if not user or not user.is_active:
             return error_response('User not found or inactive', 404)
         
-        # 生成新的访问令牌
-        access_token = create_access_token(identity=current_user_data)
+        # 生成新的访问令牌，保持相同的自定义声明
+        access_token = create_access_token(
+            identity=str(user_id),
+            additional_claims={
+                'user_id': str(user_id),
+                'tenant_id': str(tenant_id) if tenant_id else str(user.tenant_id),
+                'role': role or user.role
+            }
+        )
         
         return success_response({
             'access_token': access_token
@@ -205,8 +221,7 @@ def logout():
 def get_profile():
     """获取用户档案"""
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = get_jwt_identity()
         
         user = User.query.get(user_id)
         if not user:
@@ -226,8 +241,7 @@ def get_profile():
 def update_profile():
     """更新用户档案"""
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = get_jwt_identity()
         
         user = User.query.get(user_id)
         if not user:
@@ -283,8 +297,7 @@ def update_profile():
 def change_password():
     """修改密码"""
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = get_jwt_identity()
         
         user = User.query.get(user_id)
         if not user:

@@ -229,10 +229,11 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return;
           }
           
-          const response = await fetch('/api/ai-assistant/conversations', {
+          const response = await fetch('http://localhost:5001/api/ai-assistant/conversations', {
             headers: {
-              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
           });
           
@@ -248,7 +249,21 @@ export const useAIAssistantStore = create<AIAssistantState>()(
                 archived: conv.archived,
                 messageCount: conv.message_count || 0,
               }));
-              set({ conversations });
+              set((state) => {
+                // 合并并按 id 去重，优先使用后端返回的数据
+                const map = new Map<string, ConversationItem>();
+                // 先保留现有，后覆盖为后端数据
+                state.conversations.forEach(c => map.set(c.id, c));
+                conversations.forEach(c => map.set(c.id, c));
+                // 按更新时间倒序（兼容字符串/Date）
+                const toTime = (t: any) => (t instanceof Date ? t.getTime() : new Date(t as any).getTime() || 0);
+                const merged = Array.from(map.values()).sort((a, b) => toTime(b.timestamp) - toTime(a.timestamp));
+                const exists = merged.some(c => c.id === state.currentConversationId);
+                return { 
+                  conversations: merged,
+                  currentConversationId: exists ? state.currentConversationId : (merged.length > 0 ? merged[0].id : null)
+                };
+              });
             }
           }
         } catch (error) {
@@ -266,11 +281,12 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return null;
           }
           
-          const response = await fetch('/api/ai-assistant/conversations', {
+          const response = await fetch('http://localhost:5001/api/ai-assistant/conversations', {
             method: 'POST',
             headers: {
-              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
             body: JSON.stringify({ title }),
           });
@@ -289,7 +305,7 @@ export const useAIAssistantStore = create<AIAssistantState>()(
               };
               
               set((state) => ({
-                conversations: [newConversation, ...state.conversations],
+                conversations: [newConversation, ...state.conversations.filter(c => c.id !== newConversation.id)],
                 currentConversationId: newConversation.id,
               }));
               
@@ -310,11 +326,12 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`/api/ai-assistant/conversations/${id}`, {
+          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}`, {
             method: 'PUT',
             headers: {
-              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
             body: JSON.stringify(updates),
           });
@@ -341,15 +358,22 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`/api/ai-assistant/conversations/${id}`, {
+          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}`, {
             method: 'DELETE',
             headers: {
-              'Authorization': `Bearer ${token}`,
-              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
           });
           
           if (response.ok) {
+            set((state) => ({
+              conversations: state.conversations.filter((conv) => conv.id !== id),
+              currentConversationId: state.currentConversationId === id ? null : state.currentConversationId,
+            }));
+            return true;
+          } else if (response.status === 404) {
+            // 后端不存在该会话，视为已删除，前端本地移除
             set((state) => ({
               conversations: state.conversations.filter((conv) => conv.id !== id),
               currentConversationId: state.currentConversationId === id ? null : state.currentConversationId,
@@ -370,11 +394,12 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`/api/ai-assistant/conversations/${id}/star`, {
+          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}/star`, {
             method: 'POST',
             headers: {
-              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
           });
           
@@ -404,10 +429,11 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return [];
           }
           
-          const response = await fetch(`/api/ai-assistant/conversations/search?keyword=${encodeURIComponent(keyword)}`, {
+          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/search?keyword=${encodeURIComponent(keyword)}`, {
             headers: {
-              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
             },
           });
           
@@ -454,8 +480,45 @@ export const useAIAssistantStore = create<AIAssistantState>()(
       setShowCamera: (show: boolean) => set({ showCamera: show }),
       setUploading: (uploading: boolean) => set({ uploading }),
       
+      // 统一删除消息（乐观更新 + 后端同步 + 失败回滚）
+      deleteMessage: async (conversationId: string, messageId: string): Promise<boolean> => {
+        try {
+          const prev = get().messages;
+          // 本地乐观移除
+          set({ messages: prev.filter(m => m.id !== messageId) });
+          
+          // 仅当消息ID为后端UUID格式时才同步后端
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId);
+          const token = localStorage.getItem('token');
+          const tenantId = localStorage.getItem('tenantId') || '';
+          if (!conversationId || !token || !isUuid) {
+            return true;
+          }
+          
+          const res = await fetch(`/api/ai-assistant/conversations/${conversationId}/messages/${messageId}`, {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'X-Tenant-ID': tenantId
+            }
+          });
+          
+          if (!res.ok) {
+            // 回滚
+            set({ messages: prev });
+            return false;
+          }
+          return true;
+        } catch (e) {
+          // 回滚
+          const prev = get().messages;
+          set({ messages: prev });
+          return false;
+        }
+      },
+      
       resetConversation: () => {
-        set({
+        set((state) => ({
           messages: [initialMessage],
           inputValue: '',
           loading: false,
@@ -463,8 +526,9 @@ export const useAIAssistantStore = create<AIAssistantState>()(
           selectedTemplateName: '',
           searchQuery: '',
           searchResults: [],
-          currentConversationId: null,
-        });
+          // 保持当前会话ID不变（由创建/删除逻辑单独维护）
+          currentConversationId: state.currentConversationId,
+        }));
       },
     }),
     {

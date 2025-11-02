@@ -38,4 +38,6 @@ api_bp.register_blueprint(exam_knowledge_bp)
 from .settings import settings_bp
 api_bp.register_blueprint(settings_bp)
 from .subject_initializer import subject_initializer_bp
+from .analytics_api import analytics_bp
 api_bp.register_blueprint(subject_initializer_bp)
+api_bp.register_blueprint(analytics_bp)

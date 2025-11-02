@@ -12,19 +12,236 @@ Version: 1.0.0
 License: Apache License 2.0
 """
 
-from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask import Blueprint, request, jsonify, send_from_directory
+from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 from datetime import datetime
 from utils.response import success_response, error_response
 from services.ai_assistant_service import ai_assistant_service
 from models.conversation import Conversation, ConversationMessage
 from utils.database import db
 from utils.logger import get_logger
+import os
+import uuid
+from werkzeug.utils import secure_filename
+
+try:
+    from PIL import Image
+    PIL_AVAILABLE = True
+except Exception:
+    PIL_AVAILABLE = False
 
 logger = get_logger(__name__)
 
+# Helper: safe user id extraction
+
+def _get_current_user_id():
+    try:
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            return identity.get('user_id') or identity
+        claims = get_jwt()
+        return claims.get('user_id') or identity
+    except Exception:
+        try:
+            claims = get_jwt()
+            return claims.get('user_id')
+        except Exception:
+            return None
+
 # 创建蓝图
 ai_assistant_bp = Blueprint('ai_assistant', __name__, url_prefix='/ai-assistant')
+
+# ========== 文件上传与访问 ==========
+ALLOWED_IMAGE_EXTS = {'jpg', 'jpeg', 'png', 'webp'}
+MAX_IMAGE_SIZE_MB = 5  # 可按需调整
+UPLOAD_BASE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads', 'pages')
+os.makedirs(UPLOAD_BASE_DIR, exist_ok=True)
+
+# 通用文档上传（PDF/Office）
+ALLOWED_DOC_EXTS = {'pdf', 'doc', 'docx', 'xls', 'xlsx'}
+MAX_DOC_SIZE_MB = 30
+DOCUMENTS_UPLOAD_BASE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads', 'documents')
+os.makedirs(DOCUMENTS_UPLOAD_BASE_DIR, exist_ok=True)
+
+def _allowed_doc(filename: str) -> bool:
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_DOC_EXTS
+
+def _allowed_image(filename: str) -> bool:
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_IMAGE_EXTS
+
+def _compress_and_save_image(src_path: str, dst_path: str, max_w: int = 1600, quality: int = 80):
+    """
+    使用 Pillow 对图片进行等比压缩与转码（若可用），否则直接复制。
+    """
+    if not PIL_AVAILABLE:
+        try:
+            # 直接复制
+            with open(src_path, 'rb') as fr, open(dst_path, 'wb') as fw:
+                fw.write(fr.read())
+            return None
+        except Exception as e:
+            raise e
+    # 压缩
+    with Image.open(src_path) as im:
+        im = im.convert('RGB') if im.mode in ('RGBA', 'P') else im
+        w, h = im.size
+        if w > max_w:
+            ratio = max_w / float(w)
+            new_size = (max_w, int(h * ratio))
+            im = im.resize(new_size, Image.LANCZOS)
+        im.save(dst_path, format='JPEG' if dst_path.lower().endswith('.jpg') or dst_path.lower().endswith('.jpeg') else None, optimize=True, quality=quality)
+        return {'width': im.size[0], 'height': im.size[1]}
+
+@ai_assistant_bp.route('/upload-image', methods=['POST'])
+def upload_image():
+    """
+    上传图片（multipart/form-data）
+    - form field: file
+    返回:
+    {
+      "url": "/api/ai-assistant/files/2025-10-31/xxxxxx.jpg",
+      "filename": "xxxxxx.jpg",
+      "width": 1200,
+      "height": 800,
+      "size": 123456
+    }
+    """
+    # 大小限制
+    content_len = request.content_length or 0
+    if content_len > MAX_IMAGE_SIZE_MB * 1024 * 1024:
+        return error_response(f"图片过大，最大 {MAX_IMAGE_SIZE_MB}MB", 413)
+
+    if 'file' not in request.files:
+        return error_response("缺少文件字段: file", 400)
+    f = request.files['file']
+    if not f or not f.filename:
+        return error_response("未选择文件", 400)
+    if not _allowed_image(f.filename):
+        return error_response("不支持的图片格式（仅支持 jpg、jpeg、png、webp）", 400)
+
+    # 子目录按日期
+    date_dir = datetime.now().strftime('%Y-%m-%d')
+    save_dir = os.path.join(UPLOAD_BASE_DIR, date_dir)
+    os.makedirs(save_dir, exist_ok=True)
+
+    # 生成文件名
+    ext = f.filename.rsplit('.', 1)[1].lower()
+    filename = secure_filename(f"{uuid.uuid4().hex}.{ext}")
+    raw_path = os.path.join(save_dir, filename)
+
+    # 先保存临时文件
+    f.save(raw_path)
+
+    # 压缩输出路径（覆盖或重写）
+    out_path = raw_path
+    meta = None
+    try:
+        meta = _compress_and_save_image(raw_path, out_path)
+    except Exception as e:
+        # 压缩失败，降级为原图
+        meta = None
+
+    # 取最终文件尺寸
+    try:
+        size_bytes = os.path.getsize(out_path)
+    except Exception:
+        size_bytes = 0
+
+    # 返回可访问 URL
+    url = f"/api/ai-assistant/files/{date_dir}/{filename}"
+    width = meta.get('width') if isinstance(meta, dict) else None
+    height = meta.get('height') if isinstance(meta, dict) else None
+    return success_response({
+        "url": url,
+        "filename": filename,
+        "width": width,
+        "height": height,
+        "size": size_bytes
+    }, "图片上传成功")
+
+@ai_assistant_bp.route('/files/<path:relpath>', methods=['GET'])
+def serve_uploaded_file(relpath: str):
+    """
+    访问已上传的图片，带缓存头
+    """
+    # 防路径穿越
+    safe_rel = relpath.replace('..', '').lstrip('/').rstrip('/')
+    dirpart, fname = os.path.split(safe_rel)
+    directory = os.path.join(UPLOAD_BASE_DIR, dirpart)
+    if not os.path.isfile(os.path.join(directory, fname)):
+        return error_response("文件不存在", 404)
+    # 发送文件（cache_timeout 秒）
+    resp = send_from_directory(directory, fname, as_attachment=False, max_age=60*60*24*7)  # 7天缓存
+    # 额外缓存头
+    try:
+        resp.headers['Cache-Control'] = 'public, max-age=604800, immutable'
+    except Exception:
+        pass
+    return resp
+
+@ai_assistant_bp.route('/upload-file', methods=['POST'])
+@jwt_required(optional=True)
+def upload_file():
+    """
+    上传文档文件（pdf, doc, docx, xls, xlsx）
+    form field: file
+    返回:
+    {
+      "url": "/api/ai-assistant/doc-files/2025-10-31/xxxxxx.pdf",
+      "filename": "xxxxxx.pdf",
+      "size": 123456
+    }
+    """
+    content_len = request.content_length or 0
+    if content_len > MAX_DOC_SIZE_MB * 1024 * 1024:
+        return error_response(f"文件过大，最大 {MAX_DOC_SIZE_MB}MB", 413)
+    if 'file' not in request.files:
+        return error_response("缺少文件字段: file", 400)
+    f = request.files['file']
+    if not f or not f.filename:
+        return error_response("未选择文件", 400)
+    if not _allowed_doc(f.filename):
+        return error_response("不支持的文件类型（仅支持 pdf、doc、docx、xls、xlsx）", 400)
+
+    date_dir = datetime.now().strftime('%Y-%m-%d')
+    save_dir = os.path.join(DOCUMENTS_UPLOAD_BASE_DIR, date_dir)
+    os.makedirs(save_dir, exist_ok=True)
+
+    ext = f.filename.rsplit('.', 1)[1].lower()
+    filename = secure_filename(f"{uuid.uuid4().hex}.{ext}")
+    out_path = os.path.join(save_dir, filename)
+
+    f.save(out_path)
+    try:
+        size_bytes = os.path.getsize(out_path)
+    except Exception:
+        size_bytes = 0
+
+    url = f"/api/ai-assistant/doc-files/{date_dir}/{filename}"
+    return success_response({
+        "url": url,
+        "filename": filename,
+        "size": size_bytes
+    }, "文件上传成功")
+
+@ai_assistant_bp.route('/doc-files/<path:relpath>', methods=['GET'])
+def serve_uploaded_document(relpath: str):
+    """
+    访问已上传的文档（PDF/Office），带缓存头
+    """
+    safe_rel = relpath.replace('..', '').lstrip('/').rstrip('/')
+    dirpart, fname = os.path.split(safe_rel)
+    directory = os.path.join(DOCUMENTS_UPLOAD_BASE_DIR, dirpart)
+    full = os.path.join(directory, fname)
+    if not os.path.isfile(full):
+        return error_response("文件不存在", 404)
+    # Office 文件一般下载；PDF 可以内联。这里统一 as_attachment=False，让浏览器自行处理。
+    resp = send_from_directory(directory, fname, as_attachment=False, max_age=60*60*24*7)
+    try:
+        resp.headers['Cache-Control'] = 'public, max-age=604800, immutable'
+    except Exception:
+        pass
+    return resp
 
 @ai_assistant_bp.route('/info', methods=['GET'])
 def get_assistant_info():
@@ -44,6 +261,7 @@ def chat_with_assistant():
     - message: 用户消息
     - context: 对话上下文（可选）
     - model_id: 指定使用的AI模型ID（可选）
+    - attachments: 附件数组（可选），形如 [{"url": "...", "filename": "...", "mime": "..."}]
     """
     data = request.get_json()
     
@@ -54,25 +272,75 @@ def chat_with_assistant():
     context = data.get('context')
     model_id = data.get('model_id')
     template_id = data.get('template_id')
+    attachments = data.get('attachments') or []
     
     if not message.strip():
         return error_response("消息内容不能为空", 400)
     
+    # 将附件以可读的“参考文件链接”追加到消息尾部，作为兜底提示（服务层未解析时依然可见）
     try:
-        # 从JWT token中获取用户ID
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        if isinstance(attachments, list) and attachments:
+            refs = []
+            for item in attachments:
+                try:
+                    url = (item.get('url') or '').strip()
+                    name = (item.get('filename') or '附件').strip()
+                    # 仅允许本服务的文档访问前缀，避免外链安全风险
+                    if isinstance(url, str) and url.startswith('/api/ai-assistant/doc-files/'):
+                        refs.append(f"- {name}: {url}")
+                except Exception:
+                    continue
+            if refs:
+                message = f"{message}\n\n参考文件：\n" + "\n".join(refs)
+    except Exception:
+        pass
+    
+    try:
+        # 从JWT token中获取用户ID（兼容identity为字符串或字典）
+        user_id = _get_current_user_id()
         
-        # 调用AI助理服务
+        # 调用AI助理服务（透传附件）
         result = ai_assistant_service.chat_with_user(
             user_id=user_id,
             message=message,
             context=context,
             model_id=model_id,
-            template_id=template_id
+            template_id=template_id,
+            attachments=attachments
         )
         
         if result['success']:
+            # 规范化：确保包含文本回复字段 reply，方便前端统一读取
+            try:
+                reply_value = (
+                    result.get('reply')
+                    or result.get('assistant_response')
+                    or result.get('response')
+                    or result.get('answer')
+                    or result.get('output')
+                    or result.get('text')
+                    or result.get('content')
+                    or (
+                        isinstance(result.get('choices'), list)
+                        and len(result.get('choices') or []) > 0
+                        and isinstance(result['choices'][0], dict)
+                        and (
+                            (result['choices'][0].get('message') or {}).get('content')
+                            or result['choices'][0].get('content')
+                        )
+                    )
+                )
+                # 若无有效文本，使用友好默认回复，避免前端出现空白
+                if not isinstance(reply_value, str) or not (reply_value or "").strip():
+                    user_msg = (request.get_json() or {}).get('message') if request else None
+                    reply_value = f"我已收到你的问题：{user_msg or '（空）'}。当前模型未返回具体答案，请稍后重试或换个问题。"
+                # 同步到统一字段
+                result['reply'] = reply_value
+                # 兼容可能读取 response 的客户端
+                if not isinstance(result.get('response'), str) or not (result.get('response') or '').strip():
+                    result['response'] = reply_value
+            except Exception as _e:
+                logger.warning(f"标准化回复字段失败: {str(_e)}")
             return success_response(result, "对话成功")
         else:
             logger.error(f"AI助理对话失败: {result.get('error', '未知错误')}")
@@ -249,8 +517,7 @@ def get_conversations():
     - include_archived: 包含已归档的（默认false）
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         page = request.args.get('page', 1, type=int)
         per_page = request.args.get('per_page', 20, type=int)
@@ -280,8 +547,7 @@ def create_conversation():
     - title: 会话标题（可选）
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         data = request.get_json() or {}
         title = data.get('title', '新对话')
@@ -310,8 +576,7 @@ def get_conversation(conversation_id):
     - conversation_id: 会话ID
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         conversation = Conversation.query.filter_by(
             id=conversation_id,
@@ -341,8 +606,7 @@ def update_conversation(conversation_id):
     - archived: 归档状态（可选）
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         conversation = Conversation.query.filter_by(
             id=conversation_id,
@@ -388,8 +652,7 @@ def delete_conversation(conversation_id):
     - conversation_id: 会话ID
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         conversation = Conversation.query.filter_by(
             id=conversation_id,
@@ -418,8 +681,7 @@ def toggle_conversation_star(conversation_id):
     - conversation_id: 会话ID
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         conversation = Conversation.query.filter_by(
             id=conversation_id,
@@ -453,8 +715,7 @@ def search_conversations():
     - per_page: 每页数量（默认20）
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         keyword = request.args.get('keyword', '').strip()
         if not keyword:
@@ -491,8 +752,7 @@ def add_message_to_conversation(conversation_id):
     - metadata: 元数据（可选）
     """
     try:
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         conversation = Conversation.query.filter_by(
             id=conversation_id,
@@ -531,6 +791,59 @@ def add_message_to_conversation(conversation_id):
         logger.error(f"添加消息失败: {str(e)}")
         db.session.rollback()
         return error_response("添加消息失败", 500)
+
+@ai_assistant_bp.route('/conversations/<conversation_id>/messages/<message_id>', methods=['DELETE'])
+@jwt_required()
+def delete_message_from_conversation(conversation_id, message_id):
+    """
+    删除指定会话中的一条消息
+
+    路径参数:
+    - conversation_id: 会话ID
+    - message_id: 消息ID
+    """
+    try:
+        user_id = _get_current_user_id()
+
+        conversation = Conversation.query.filter_by(
+            id=conversation_id,
+            user_id=user_id
+        ).first()
+
+        if not conversation:
+            return error_response("会话不存在", 404)
+
+        message = ConversationMessage.query.filter_by(
+            id=message_id,
+            conversation_id=conversation_id
+        ).first()
+
+        if not message:
+            return error_response("消息不存在", 404)
+
+        # 删除消息
+        db.session.delete(message)
+
+        # 更新统计与最后消息时间
+        try:
+            remaining = conversation.messages.order_by(ConversationMessage.created_at).all()  # type: ignore
+            conversation.message_count = len(remaining)
+            conversation.last_message_at = remaining[-1].created_at if remaining else None
+        except Exception as _e:
+            logger.warning(f"更新会话统计失败: {str(_e)}")
+
+        db.session.commit()
+
+        return success_response({
+            "id": message_id,
+            "conversation_id": conversation_id,
+            "message_count": conversation.message_count,
+            "last_message_at": conversation.last_message_at.isoformat() if conversation.last_message_at else None
+        }, "删除消息成功")
+    except Exception as e:
+        logger.error(f"删除消息失败: {str(e)}")
+        db.session.rollback()
+        return error_response("删除消息失败", 500)
 
 # ==================== 兼容性接口 ====================
 
@@ -621,8 +934,7 @@ def search_documents():
     
     try:
         # 从JWT token中获取用户ID
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         # 调用文档搜索服务
         result = ai_assistant_service.search_documents_by_content(
@@ -668,8 +980,7 @@ def generate_knowledge_graph():
     
     try:
         # 从JWT token中获取用户ID
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         # 如果有自定义内容，保存到知识图谱
         if content:
@@ -720,8 +1031,7 @@ def search_knowledge_graphs():
     
     try:
         # 从JWT token中获取用户ID
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
+        user_id = _get_current_user_id()
         
         # 搜索知识图谱
         knowledge_graphs = ai_assistant_service._get_knowledge_graphs_data(user_id, query)

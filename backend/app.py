@@ -21,6 +21,9 @@ from config import Config
 from utils.database import db, migrate
 import os
 
+# Ensure AI assistant conversation models are imported so tables get created
+from models.conversation import Conversation, ConversationMessage
+
 # 导入所有模型以确保表被创建
 from models import (
     Tenant, User, UserProfile, Subject, Chapter, KnowledgePoint, SubKnowledgePoint,
@@ -46,7 +49,7 @@ def create_app(config_class=Config):
     migrate.init_app(app, db)
     babel.init_app(app)
     jwt.init_app(app)
-    CORS(app)
+    CORS(app, resources={r"/api/*": {"origins": "*"}}, supports_credentials=True, methods=["GET","POST","PUT","DELETE","OPTIONS"], allow_headers=["Content-Type","Authorization","X-Tenant-ID"]) 
     
     
     # 创建数据库表
@@ -128,16 +131,20 @@ def create_app(config_class=Config):
     from api.document import document_bp
     from api.ppt_template import ppt_template_bp
     from api.subject_initializer import subject_initializer_bp
+    from api.knowledge_graph import knowledge_graph_bp
     from routes.learning_analytics import learning_analytics_bp
     from routes.advanced_analytics import advanced_analytics_bp
+    from api.diagnosis_api import diagnosis_bp
     app.register_blueprint(api_bp, url_prefix='/api')
 
     app.register_blueprint(settings_bp, url_prefix='/api')
+    app.register_blueprint(knowledge_graph_bp, url_prefix='/api')
     app.register_blueprint(document_bp)
     app.register_blueprint(ppt_template_bp)
     app.register_blueprint(subject_initializer_bp)
     app.register_blueprint(learning_analytics_bp)
     app.register_blueprint(advanced_analytics_bp)
+    app.register_blueprint(diagnosis_bp, url_prefix='/api')
     
     # 初始化向量数据库服务
     try:
@@ -154,6 +161,20 @@ def create_app(config_class=Config):
     logger = get_logger(__name__)
     logger.info("AI智能学习系统后台服务启动成功 - 所有组件已就绪")
     print("[INFO] AI智能学习系统后台服务启动成功 - 所有组件已就绪")
+    
+    # 健康检查与根路径
+    @app.route('/', methods=['GET'])
+    def root_index():
+        return {'message': 'AI智能学习系统后端已启动，请访问 /api 路由'}, 200
+
+    @app.route('/api/health', methods=['GET'])
+    def api_health():
+        from datetime import datetime
+        return {
+            'status': 'ok',
+            'timestamp': datetime.utcnow().isoformat(),
+            'tenant': getattr(g, 'tenant_id', 'default')
+        }, 200
     
     return app
 

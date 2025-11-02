@@ -13,7 +13,7 @@ License: Apache License 2.0
 """
 
 from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required, get_jwt
 from utils.decorators import admin_required
 from models import Subject, Chapter, KnowledgePoint, SubKnowledgePoint, KnowledgeGraph, ExamPaper, Question
 from services.knowledge_graph_service import knowledge_graph_service
@@ -34,9 +34,9 @@ knowledge_graph_bp = Blueprint('knowledge_graph', __name__)
 def get_knowledge_graphs():
     """获取知识图谱列表"""
     try:
-        # 从JWT token中获取tenant_id
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id')
+        # 从JWT claims中获取tenant_id
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
         
         # 获取查询参数
         subject_id = request.args.get('subject_id')
@@ -78,8 +78,8 @@ def get_subject_knowledge_graph(id_param):
         # 尝试按图谱ID获取
         knowledge_graph = KnowledgeGraph.query.filter_by(id=id_param, is_active=True).first()
         if knowledge_graph:
-            current_user_identity = get_jwt_identity()
-            tenant_id = current_user_identity.get('tenant_id')
+            claims = get_jwt()
+            tenant_id = claims.get('tenant_id')
             subject = Subject.query.filter_by(id=knowledge_graph.subject_id, tenant_id=tenant_id).first()
             if not subject:
                 return error_response('Access denied to this knowledge graph', 403)
@@ -87,8 +87,8 @@ def get_subject_knowledge_graph(id_param):
 
         # 如果不是图谱ID，则按学科ID处理
         subject_id = id_param
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id')
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
         year = request.args.get('year', datetime.now().year, type=int)
         graph_type = request.args.get('type', 'exam_scope')
 
@@ -139,10 +139,10 @@ def get_subject_knowledge_graph(id_param):
 def create_knowledge_node():
     """创建知识点节点"""
     try:
-        # 从JWT token中获取用户信息
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id')
-        user_id = current_user_identity.get('user_id')
+        # 从JWT claims中获取用户信息
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
+        user_id = claims.get('user_id')
         
         data = request.get_json()
         subject_id = data.get('subject_id')
@@ -197,8 +197,8 @@ def create_knowledge_node():
 def update_knowledge_node(node_id):
     """更新知识图谱节点"""
     try:
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id')
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
         
         data = request.get_json()
         
@@ -300,8 +300,8 @@ def create_knowledge_graph(subject_id):
     """创建或更新知识图谱"""
     try:
         # 从JWT token中获取tenant_id
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id')
+        claims = get_jwt()
+        tenant_id = claims.get('tenant_id')
         data = request.get_json()
         
         # 验证学科
@@ -890,9 +890,9 @@ def generate_mastery_level_graph(subject_id, year):
 def get_mastery_star_map(subject_id):
     """获取基于掌握程度的星图"""
     try:
-        current_user_identity = get_jwt_identity()
-        user_id = current_user_identity.get('user_id')
-        tenant_id = current_user_identity.get('tenant_id')
+        claims = get_jwt()
+        user_id = claims.get('user_id')
+        tenant_id = claims.get('tenant_id')
         
         # 验证学科
         subject = Subject.query.filter_by(id=subject_id, tenant_id=tenant_id).first()

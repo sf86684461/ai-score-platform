@@ -9,9 +9,9 @@ import {
   Typography,
   Card,
   Divider,
-  message,
   Spin,
-  Alert
+  Alert,
+  App as AntdApp
 } from 'antd';
 import {
   NodeIndexOutlined,
@@ -62,6 +62,7 @@ const KnowledgeGraphEditor: React.FC<KnowledgeGraphEditorProps> = ({
   editMode = false,
   editData
 }) => {
+  const { message } = AntdApp.useApp();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -114,19 +115,7 @@ const KnowledgeGraphEditor: React.FC<KnowledgeGraphEditorProps> = ({
     }
   }, [visible, subjects, suggestedSubjectId, initialContent, editMode, editData]);
 
-  // 当模态框关闭时重置状态
-  useEffect(() => {
-    if (!visible) {
-      // 延迟重置状态，确保模态框完全关闭后再重置
-      const timer = setTimeout(() => {
-        form.resetFields();
-        setTags([]);
-        setSelectedSubject('');
-      }, 200);
-      
-      return () => clearTimeout(timer);
-    }
-  }, [visible]);
+
 
   const fetchSubjects = async () => {
     setSubjectsLoading(true);
@@ -314,6 +303,9 @@ const KnowledgeGraphEditor: React.FC<KnowledgeGraphEditorProps> = ({
   };
 
   const handleClose = () => {
+    try { form.resetFields(); } catch {}
+    setTags([]);
+    setSelectedSubject('');
     onClose();
   };
 
@@ -353,6 +345,7 @@ const KnowledgeGraphEditor: React.FC<KnowledgeGraphEditorProps> = ({
         </Space>
       }
       open={visible}
+      destroyOnHidden
       onCancel={handleClose}
       width={600}
       footer={[

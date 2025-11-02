@@ -54,7 +54,7 @@ class Conversation(db.Model):
             role=role,
             message_type=message_type,
             content=content,
-            metadata=json.dumps(metadata or {})
+            message_metadata=json.dumps(metadata or {})
         )
         
         db.session.add(message)

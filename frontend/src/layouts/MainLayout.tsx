@@ -149,7 +149,7 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const handleSwitchAccountSubmit = async (values: { username: string; password: string }) => {
     try {
       await login({
-        email: values.username, // 后端使用username字段
+        username: values.username,
         password: values.password
       });
       message.success('账号切换成功！');
@@ -210,6 +210,9 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
     navigate(key);
   };
 
+  const currentMenuKeys = menuItems.map(item => item.key);
+  const selectedKey = currentMenuKeys.includes(location.pathname) ? location.pathname : '';
+
   return (
     <ConfigProvider
       locale={getAntdLocale()}
@@ -254,7 +257,7 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
           <Menu
             theme="light"
             mode="inline"
-            selectedKeys={[location.pathname]}
+            selectedKeys={[selectedKey]}
             items={menuItems}
             onClick={handleMenuClick}
             style={{

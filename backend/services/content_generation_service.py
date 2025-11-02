@@ -305,6 +305,8 @@ class ContentGenerationService:
         """
         try:
             # 构建提示词
+            analogy_section = "## 类比理解\n[用生活中的例子类比]\n" if params.get('include_analogies') else ""
+            examples_section = "## 具体例子\n[提供1-2个具体例子]\n" if params.get('include_examples') else ""
             prompt = f"""
             请为以下知识点生成详细的概念解释：
             
@@ -318,8 +320,8 @@ class ContentGenerationService:
             2. 根据学习风格'{params['learning_style']}'调整表达方式
             3. 包含核心概念、重要特征和应用场景
             4. 语言要{params['language_level']}
-            {'5. 适当使用类比和比喻' if params['include_analogies'] else ''}
-            {'6. 包含具体例子' if params['include_examples'] else ''}
+            {'5. 适当使用类比和比喻' if params.get('include_analogies') else ''}
+            {'6. 包含具体例子' if params.get('include_examples') else ''}
             
             请按以下格式输出：
             ## 核心概念
@@ -331,8 +333,7 @@ class ContentGenerationService:
             ## 应用场景
             [说明在什么情况下使用]
             
-            {'## 类比理解\n[用生活中的例子类比]\n' if params['include_analogies'] else ''}
-            {'## 具体例子\n[提供1-2个具体例子]\n' if params['include_examples'] else ''}
+            {analogy_section}{examples_section}
             """
             
             # 调用LLM生成内容

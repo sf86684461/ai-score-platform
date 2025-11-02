@@ -92,12 +92,20 @@ def get_current_user():
     """获取当前登录用户信息"""
     try:
         # 从JWT token中获取用户信息
-        current_user_data = get_jwt_identity()
-        user_id = current_user_data['user_id']
-        tenant_id = current_user_data['tenant_id']
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            user_id = identity.get('user_id') or identity
+            tenant_id = identity.get('tenant_id') or g.get('tenant_id')
+        else:
+            user_id = identity
+            tenant_id = g.get('tenant_id')
         
-        # 查询用户信息
-        user = User.query.filter_by(id=user_id, tenant_id=tenant_id).first()
+        # 查询用户信息（优先按租户，缺失则按ID回退）
+        user = None
+        if tenant_id:
+            user = User.query.filter_by(id=user_id, tenant_id=tenant_id).first()
+        if user is None:
+            user = User.query.filter_by(id=user_id).first()
         if not user:
             return error_response('User not found', 404)
         
@@ -128,20 +136,21 @@ def get_current_user():
 def get_user(user_id):
     """获取用户详情"""
     try:
-        current_user_data = get_jwt_identity()
-        current_user_id = current_user_data['user_id']
-        current_user_role = current_user_data.get('role', 'student')
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            current_user_id = identity.get('user_id') or identity
+            current_user_role = identity.get('role', 'student')
+            tenant_id = identity.get('tenant_id') or g.get('tenant_id')
+        else:
+            current_user_id = identity
+            current_user_role = 'student'
+            tenant_id = g.get('tenant_id')
         
         # 只有管理员或用户本人可以查看详情
         if current_user_role != 'admin' and current_user_id != user_id:
             return error_response('Permission denied', 403)
         
-        # 优先从JWT token中获取tenant_id
-        tenant_id = current_user_data.get('tenant_id')
-        print(f"JWT中的tenant_id: {tenant_id}")  # 调试日志
-        if not tenant_id:
-            tenant_id = g.get('tenant_id')
-            print(f"从g获取的tenant_id: {tenant_id}")  # 调试日志
+        # 优先从JWT token中获取tenant_id（已在上方解析），必要时从g回退
         print(f"最终使用的Tenant ID: {tenant_id}")  # 调试日志
         user = User.query.filter_by(id=user_id, tenant_id=tenant_id).first()
         print(f"User found: {user is not None}")  # 调试日志
@@ -182,24 +191,33 @@ def get_user(user_id):
 def update_user(user_id):
     """更新用户信息"""
     try:
-        current_user_data = get_jwt_identity()
-        current_user_id = current_user_data['user_id']
-        current_user_role = current_user_data.get('role', 'student')
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            current_user_id = identity.get('user_id') or identity
+            current_user_role = identity.get('role', 'student')
+            tenant_id = identity.get('tenant_id') or g.get('tenant_id')
+        else:
+            current_user_id = identity
+            current_user_role = 'student'
+            tenant_id = g.get('tenant_id')
         
         # 只有管理员或用户本人可以更新
         if current_user_role != 'admin' and current_user_id != user_id:
             return error_response('Permission denied', 403)
         
-        # 从JWT token中获取tenant_id
-        tenant_id = current_user_data.get('tenant_id')
+        # tenant_id 已在上方解析，若缺失则从 g 获取
+        tenant_id = tenant_id or g.get('tenant_id')
         
-        # 通过tenant_id查找租户
+        # 通过tenant_id查找租户（若缺失或无效，允许降级为仅按用户ID查询）
         from models import Tenant
-        tenant = Tenant.query.filter_by(id=tenant_id, is_active=True).first()
-        if not tenant:
-            return error_response('Tenant not found', 400)
-        
-        user = User.query.filter_by(id=user_id, tenant_id=tenant.id).first()
+        user = None
+        if tenant_id:
+            tenant = Tenant.query.filter_by(id=tenant_id, is_active=True).first()
+            if tenant:
+                user = User.query.filter_by(id=user_id, tenant_id=tenant.id).first()
+        if user is None:
+            # 回退方案：仅按用户ID查询（单租户或无tenant场景）
+            user = User.query.filter_by(id=user_id).first()
         
         if not user:
             return error_response('User not found', 404)
@@ -264,9 +282,13 @@ def delete_user(user_id):
 def get_user_study_records(user_id):
     """获取用户学习记录"""
     try:
-        current_user_data = get_jwt_identity()
-        current_user_id = current_user_data['user_id']
-        current_user_role = current_user_data.get('role', 'student')
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            current_user_id = identity.get('user_id') or identity
+            current_user_role = identity.get('role', 'student')
+        else:
+            current_user_id = identity
+            current_user_role = 'student'
         
         # 只有管理员或用户本人可以查看学习记录
         if current_user_role != 'admin' and current_user_id != user_id:
@@ -329,9 +351,13 @@ def get_user_study_records(user_id):
 def get_user_stats(user_id):
     """获取用户统计数据"""
     try:
-        current_user_data = get_jwt_identity()
-        current_user_id = current_user_data['user_id']
-        current_user_role = current_user_data.get('role', 'student')
+        identity = get_jwt_identity()
+        if isinstance(identity, dict):
+            current_user_id = identity.get('user_id') or identity
+            current_user_role = identity.get('role', 'student')
+        else:
+            current_user_id = identity
+            current_user_role = 'student'
         
         # 只有管理员或用户本人可以查看统计
         if current_user_role != 'admin' and current_user_id != user_id:

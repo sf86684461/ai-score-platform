@@ -21,7 +21,9 @@ export interface User {
 }
 
 export interface LoginRequest {
-  email: string;
+  // 可用用户名或邮箱登录，至少提供其一
+  username?: string;
+  email?: string;
   password: string;
 }
 

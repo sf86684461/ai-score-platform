@@ -111,7 +111,7 @@ class LLMService:
         
         return FallbackModel()
     
-    def generate_text(self, prompt: str, model_name: Optional[str] = None, **kwargs) -> str:
+    def generate_text(self, prompt: str, model_name: Optional[str] = None, images: Optional[List[str]] = None, **kwargs) -> str:
         """
         生成文本
         
@@ -132,12 +132,23 @@ class LLMService:
             if not model:
                 return "模型配置不可用"
             
-            # 构建请求参数
+            # 构建请求参数（支持多模态）
+            if images and isinstance(images, list) and len(images) > 0:
+                # OpenAI兼容多模态格式：content 为数组，包含 text 和 image_url
+                content_items = [{"type": "text", "text": prompt}]
+                for img in images[:5]:  # 最多5张，避免过大
+                    if isinstance(img, str) and img:
+                        content_items.append({
+                            "type": "image_url",
+                            "image_url": {"url": img}
+                        })
+                messages = [{"role": "user", "content": content_items}]
+            else:
+                messages = [{"role": "user", "content": prompt}]
+            
             request_data = {
-                "model": model.model_id,  # 使用model_id而不是model_name
-                "messages": [
-                    {"role": "user", "content": prompt}
-                ],
+                "model": getattr(model, 'model_id', getattr(model, 'model_name', '')),  # 优先使用model_id
+                "messages": messages,
                 "temperature": kwargs.get("temperature", getattr(model, 'temperature', 0.7)),
                 "max_tokens": kwargs.get("max_tokens", getattr(model, 'max_tokens', 1000)),
                 "top_p": kwargs.get("top_p", getattr(model, 'top_p', 1.0))
@@ -158,50 +169,89 @@ class LLMService:
     
     def generate_questions(self, subject: str, difficulty: str, count: int = 5) -> List[Dict]:
         """
-        生成题目
-        
-        Args:
-            subject: 学科
-            difficulty: 难度
-            count: 题目数量
-            
-        Returns:
-            List[Dict]: 题目列表
+        生成题目（OpenAI 兼容接口：/v1/chat/completions）
+        优先走 LLM；若失败，返回 [] 以让上层兜底。
         """
-        prompt = f"""
-        请生成{count}道{subject}学科的{difficulty}难度题目。
-        
-        要求：
-        1. 题目类型包括选择题、填空题、解答题
-        2. 每道题目包含题干、选项（选择题）、答案、解析
-        3. 返回JSON格式
-        
-        格式示例：
-        [
-            {
-                "type": "choice",
-                "question": "题干内容",
-                "options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"],
-                "answer": "A",
-                "explanation": "解析内容"
-            }
-        ]
-        """
-        
         try:
-            response_text = self.generate_text(prompt)
-            
-            # 尝试解析JSON
-            if response_text.startswith("["):
-                questions = json.loads(response_text)
-                return questions
-            else:
-                # 如果不是JSON格式，返回默认题目
-                return self._generate_default_questions(subject, difficulty, count)
-                
+            self._ensure_initialized()
+            model = self._get_model(None)
+            if not model:
+                logger.error("无可用模型配置")
+                return []
+
+            # 严格要求输出纯 JSON 数组
+            system_prompt = (
+                "你是出题专家。仅输出 JSON 数组，不要任何额外文字、标点或说明。"
+                "每一题结构为: {"
+                '"type":"choice","question":"题干","options":["A. ...","B. ...","C. ...","D. ..."],'
+                '"answer":"A","explanation":"解析"'
+                "}. options 必须是 4 个字符串，answer 必须是 A/B/C/D 之一。"
+            )
+            user_prompt = (
+                f"科目:{subject}，难度:{difficulty}，数量:{count}。"
+                "请生成选择题（choice）为主，确保可判分。仅输出 JSON 数组。"
+            )
+
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+
+            request_data = {
+                "model": getattr(model, 'model_id', getattr(model, 'model_name', '')),
+                "messages": messages,
+                "temperature": getattr(model, 'temperature', 0.7),
+                "max_tokens": getattr(model, 'max_tokens', 1200),
+            }
+
+            # 调用一次，失败再重试一次
+            for attempt in range(2):
+                resp = self._make_request(model, request_data)
+                if not resp or "choices" not in resp or not resp["choices"]:
+                    logger.warning(f"LLM 出题响应为空或无 choices，尝试次数: {attempt+1}")
+                    continue
+                content = resp["choices"][0]["message"].get("content", "").strip()
+                if not content:
+                    logger.warning(f"LLM 出题 content 为空，尝试次数: {attempt+1}")
+                    continue
+
+                # 解析 JSON：支持提取代码块或截取数组
+                parsed = None
+                try:
+                    # 1) 直接解析
+                    parsed = json.loads(content)
+                except Exception:
+                    # 2) 提取 ```json ... ``` 内部
+                    import re
+                    m = re.search(r"```(?:json)?\\s*(\\[.*?\\])\\s*```", content, re.S)
+                    if m:
+                        try:
+                            parsed = json.loads(m.group(1))
+                        except Exception:
+                            parsed = None
+                    if parsed is None:
+                        # 3) 截取第一个 '[' 到最后一个 ']'
+                        start = content.find('[')
+                        end = content.rfind(']')
+                        if start != -1 and end != -1 and end > start:
+                            try:
+                                parsed = json.loads(content[start:end+1])
+                            except Exception:
+                                parsed = None
+
+                if isinstance(parsed, list) and parsed:
+                    # 归一化为简单结构，交给上层再转换
+                    return parsed
+
+                # 本次解析失败，重试
+                logger.warning(f"LLM 出题解析失败，尝试次数: {attempt+1}")
+
+            # 两次失败，返回空数组让上层兜底
+            return []
+
         except Exception as e:
             logger.error(f"题目生成失败: {str(e)}")
-            return self._generate_default_questions(subject, difficulty, count)
+            return []
     
     def generate_explanation(self, question: str, answer: str, student_answer: str) -> str:
         """
@@ -415,7 +465,7 @@ class LLMService:
                 api_url,
                 headers=headers,
                 json=data,
-                timeout=30
+                timeout=60
             )
             
             if response.status_code == 200:

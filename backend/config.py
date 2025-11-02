@@ -43,6 +43,8 @@ class Config:
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY') or 'jwt-secret-key'
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
     JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
+    # 兼容：允许 identity 为字典，避免 PyJWT 对 sub(Subject) 必须为字符串的校验
+    JWT_IDENTITY_CLAIM = 'identity'
     
     # 国际化配置
     LANGUAGES = {
@@ -55,6 +57,10 @@ class Config:
     BABEL_DEFAULT_TIMEZONE = 'UTC'
     
     # AI模型配置
+    OPENAI_API_KEY = os.environ.get('OPENAI_API_KEY')
+    OPENAI_BASE_URL = os.environ.get('OPENAI_BASE_URL', 'https://api.openai.com/v1')
+    # 是否在下载后自动解析（默认关闭，避免占位PDF导致失败标红）
+    AUTO_PARSE_ON_DOWNLOAD = os.environ.get('AUTO_PARSE_ON_DOWNLOAD', 'false').lower() == 'true'
     DEFAULT_AI_MODEL = 'doubao'  # 豆包模型
     AI_MODELS = {
         'doubao': {
@@ -82,7 +88,7 @@ class Config:
     DEFAULT_TENANT = 'default'
     
     # 文件上传配置
-    MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 16MB
+    MAX_CONTENT_LENGTH = 64 * 1024 * 1024  # 64MB
     UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
     
     # 学习配置

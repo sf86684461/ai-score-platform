@@ -58,7 +58,13 @@ interface AnalysisData {
 const mockSubjects: Subject[] = [
   { id: 1, name: '数学', description: '数学学科', created_at: '2024-01-01' },
   { id: 2, name: '物理', description: '物理学科', created_at: '2024-01-01' },
-  { id: 3, name: '化学', description: '化学学科', created_at: '2024-01-01' }
+  { id: 3, name: '化学', description: '化学学科', created_at: '2024-01-01' },
+  { id: 4, name: '生物', description: '生物学科', created_at: '2024-01-01' },
+  { id: 5, name: '语文', description: '语文学科', created_at: '2024-01-01' },
+  { id: 6, name: '英语', description: '英语学科', created_at: '2024-01-01' },
+  { id: 7, name: '政治', description: '政治学科', created_at: '2024-01-01' },
+  { id: 8, name: '历史', description: '历史学科', created_at: '2024-01-01' },
+  { id: 9, name: '地理', description: '地理学科', created_at: '2024-01-01' }
 ];
 
 // 模拟数据

@@ -17,7 +17,8 @@ import {
   Statistic,
   Progress,
   Tooltip,
-  Badge
+  Badge,
+  App as AntdApp
 } from 'antd';
 import {
   PlusOutlined,
@@ -73,6 +74,7 @@ interface Statistics {
 }
 
 const SubjectManagement: React.FC = () => {
+  const { modal } = AntdApp.useApp();
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
@@ -85,8 +87,22 @@ const SubjectManagement: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuthStore();
   
-  // 检查是否为管理员
-  const isAdmin = user?.role === 'admin';
+  // 检查是否为管理员（兼容 token 声明与用户名为 admin）
+  const getRoleFromToken = (): string | null => {
+    try {
+      const t = localStorage.getItem('token');
+      if (!t) return null;
+      const parts = t.split('.');
+      if (parts.length !== 3) return null;
+      const payload = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
+      const role = payload?.role;
+      return typeof role === 'string' ? role.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+  const tokenRole = getRoleFromToken();
+  const isAdmin = (user?.role?.toLowerCase?.() === 'admin') || (user?.username?.toLowerCase?.() === 'admin') || (tokenRole === 'admin');
 
   useEffect(() => {
     fetchSubjects();
@@ -140,7 +156,7 @@ const SubjectManagement: React.FC = () => {
   };
 
   const handleDelete = async (subjectId: string) => {
-    Modal.confirm({
+    modal.confirm({
       title: '确认删除',
       content: '确定要删除这个学科吗？此操作不可恢复。',
       onOk: async () => {
@@ -355,11 +371,21 @@ const SubjectManagement: React.FC = () => {
   };
 
   return (
+    <AntdApp>
     <div style={{ padding: 24 }}>
       <Card>
         <Tabs 
           activeKey={activeTab} 
-          onChange={setActiveTab}
+          onChange={(key) => {
+            setActiveTab(key);
+            if (key === 'statistics') {
+              if (!selectedSubject && subjects.length > 0) {
+                const first = subjects[0];
+                setSelectedSubject(first);
+                fetchStatistics(first.id);
+              }
+            }
+          }}
           items={[
             {
               key: 'list',
@@ -528,6 +554,7 @@ const SubjectManagement: React.FC = () => {
 
 
     </div>
+    </AntdApp>
   );
 };
 

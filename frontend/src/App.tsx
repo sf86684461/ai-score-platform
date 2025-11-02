@@ -1,4 +1,4 @@
-import { ConfigProvider, theme } from 'antd';
+import { ConfigProvider, theme, App as AntdApp } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import React from 'react';
 import { Navigate, Route, BrowserRouter as Router, Routes } from 'react-router-dom';
@@ -24,6 +24,7 @@ import AIAssistant from './pages/AIAssistant';
 import KnowledgeGraph from './pages/KnowledgeGraph';
 import { useAuthStore } from './stores/authStore';
 import { useThemeStore, themeStyles } from './stores/themeStore';
+import ErrorBoundary from './components/ErrorBoundary';
 
 // 受保护的路由组件
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -72,7 +73,9 @@ const App: React.FC = () => {
     };
 
     return (
+        <ErrorBoundary>
         <ConfigProvider locale={zhCN} theme={antdTheme}>
+            <AntdApp>
             <Router>
                 <Routes>
                     {/* 公共路由 */}
@@ -123,7 +126,9 @@ const App: React.FC = () => {
                     />
                 </Routes>
             </Router>
+            </AntdApp>
         </ConfigProvider>
+        </ErrorBoundary>
     );
 };
 

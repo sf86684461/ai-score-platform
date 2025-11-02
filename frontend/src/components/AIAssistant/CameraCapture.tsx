@@ -109,7 +109,7 @@ const CameraCapture: React.FC<CameraCaptureProps> = ({ visible, onClose, onCaptu
       footer={null}
       width={800}
       centered
-      destroyOnClose
+      destroyOnHidden
     >
       <div style={{ textAlign: 'center' }}>
         {!capturedImage ? (

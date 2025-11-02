@@ -177,7 +177,8 @@ const DocumentManager: React.FC = () => {
     setUploading(true);
     try {
       const formData = new FormData();
-      formData.append('file', file);
+      // 附带文件名，确保后端保存正确扩展名
+      formData.append('file', file, file.name);
       
       if (title) formData.append('title', title);
       if (description) formData.append('description', description);
@@ -581,8 +582,12 @@ const UploadModal: React.FC<UploadModalProps> = ({ categories, onUpload, onClose
     e.preventDefault();
     setDragOver(false);
     const droppedFile = e.dataTransfer.files[0];
-    if (droppedFile && droppedFile.type === 'application/pdf') {
-      handleFileSelect(droppedFile);
+    if (droppedFile) {
+      const ext = droppedFile.name.split('.').pop()?.toLowerCase() || '';
+      const allowed = ['pdf', 'doc', 'docx', 'txt'];
+      if (allowed.includes(ext)) {
+        handleFileSelect(droppedFile);
+      }
     }
   };
 
@@ -628,14 +633,14 @@ const UploadModal: React.FC<UploadModalProps> = ({ categories, onUpload, onClose
             ) : (
               <div>
                 <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                <p className="text-sm text-gray-600 mb-2">拖拽PDF文件到此处</p>
+                <p className="text-sm text-gray-600 mb-2">拖拽文档到此处（PDF/DOC/DOCX/TXT）</p>
               </div>
             )}
             <label className="inline-block px-4 py-2 bg-blue-600 text-white text-sm rounded-md cursor-pointer hover:bg-blue-700 transition-colors">
               选择文件
               <input
                 type="file"
-                accept=".pdf"
+                accept=".pdf,.doc,.docx,.txt"
                 onChange={(e) => {
                   const selectedFile = e.target.files?.[0];
                   if (selectedFile) handleFileSelect(selectedFile);

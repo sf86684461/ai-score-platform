@@ -9,7 +9,6 @@ import {
   List,
   Tag,
   Spin,
-  message,
   Upload,
   Dropdown,
   Tooltip,
@@ -21,13 +20,14 @@ import {
   Divider,
   Switch,
   Slider,
+  App as AntdApp
 } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import rehypeRaw from 'rehype-raw';
+
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github.css';
 import {
@@ -70,6 +70,7 @@ const { Text, Title } = Typography;
 // ConversationItem 接口已在 store 中定义
 
 const AIAssistant: React.FC = () => {
+  const { message, modal } = AntdApp.useApp();
   const {
     messages,
     inputValue,
@@ -79,6 +80,7 @@ const AIAssistant: React.FC = () => {
     currentConversationId,
     conversationsLoading,
     addMessage,
+    setMessages,
     setInputValue,
     setLoading,
     incrementTodayInteractions,
@@ -87,6 +89,7 @@ const AIAssistant: React.FC = () => {
     createConversation,
     updateConversation,
     deleteConversation,
+    deleteMessage,
     toggleConversationStar,
     setCurrentConversationId,
   } = useAIAssistantStore();
@@ -104,6 +107,7 @@ const AIAssistant: React.FC = () => {
   const [newConversationTitle, setNewConversationTitle] = useState('');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [knowledgeGraphEditorVisible, setKnowledgeGraphEditorVisible] = useState(false);
+  const [hasLoadedConversations, setHasLoadedConversations] = useState(false);
   // 会话相关状态现在由 store 管理
   
   // 设置状态
@@ -118,6 +122,7 @@ const AIAssistant: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const hasCreatedInitial = useRef(false);
 
   // 滚动到底部
   const scrollToBottom = () => {
@@ -128,19 +133,98 @@ const AIAssistant: React.FC = () => {
     scrollToBottom();
   }, [messages]);
 
-  // 页面加载时自动加载会话列表
+  // 页面加载时自动加载会话列表，并标记加载完成
   useEffect(() => {
-    if (user) {
-      loadConversations();
-    }
+    let mounted = true;
+    const run = async () => {
+      if (user) {
+        try {
+          await loadConversations();
+        } finally {
+          if (mounted) setHasLoadedConversations(true);
+        }
+      } else {
+        if (mounted) setHasLoadedConversations(true);
+      }
+    };
+    run();
+    return () => { mounted = false; };
   }, [user, loadConversations]);
 
-  // 当没有当前会话时，自动创建一个新会话
-   useEffect(() => {
-     if (user && conversations.length === 0 && !conversationsLoading && !currentConversationId) {
-       handleCreateNewConversation();
-     }
-   }, [user, conversations.length, conversationsLoading, currentConversationId]);
+  // 当没有当前会话且确认已加载完会话列表时，自动创建一个新会话（仅一次，带会话级防抖）
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const already = typeof window !== 'undefined' ? sessionStorage.getItem('ai-initial-conv-created') === '1' : false;
+
+    if (
+      !hasCreatedInitial.current &&
+      !already &&
+      user &&
+      token &&
+      hasLoadedConversations &&
+      conversations.length === 0 &&
+      !currentConversationId
+    ) {
+      hasCreatedInitial.current = true;
+      Promise.resolve(handleCreateNewConversation()).then((id) => {
+        if (id && typeof window !== 'undefined') {
+          sessionStorage.setItem('ai-initial-conv-created', '1');
+        }
+      });
+    }
+  }, [user, hasLoadedConversations, conversations.length, currentConversationId]);
+
+  // 加载会话的消息列表（顶层）
+  const loadConversationMessages = async (convId: string) => {
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') || '';
+      if (!token || !convId) return;
+
+      const res = await fetch(`/api/ai-assistant/conversations/${convId}`, {
+        headers: {
+          'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'X-Tenant-ID': tenantId
+        }
+      });
+      if (!res.ok) return;
+      const detail = await res.json();
+      const msgs = (detail?.data?.messages || []).map((m: any) => ({
+        id: (m.id ?? (String(Date.now()) + '-' + String(Math.random()))).toString(),
+        type: m.role === 'user' ? 'user' : 'assistant',
+        content: m.content,
+        timestamp: new Date(m.timestamp || m.created_at || Date.now())
+      })) as Message[];
+      if (msgs.length > 0) {
+        setMessages(msgs);
+        try {
+          const last = msgs[msgs.length - 1];
+          const firstUser = msgs.find((m: any) => m.type === 'user');
+          const updates: any = {
+            lastMessage: last && last.content ? last.content : '',
+            timestamp: last && last.timestamp ? last.timestamp : new Date()
+          };
+          const current = conversations.find(c => c.id === convId);
+          if (current && (!current.title || current.title === '新对话') && firstUser && firstUser.content) {
+            updates.title = String(firstUser.content).slice(0, 20);
+          }
+          await updateConversation(convId, updates);
+        } catch (e) {
+          console.warn('回填会话信息失败:', e);
+        }
+      }
+    } catch (e) {
+      console.error('加载会话消息失败:', e);
+    }
+  };
+
+  // 当当前会话变化或会话列表加载完成后，自动加载该会话的消息
+  useEffect(() => {
+    if (currentConversationId && hasLoadedConversations) {
+      loadConversationMessages(currentConversationId);
+    }
+  }, [currentConversationId, hasLoadedConversations]);
 
   // 发送消息
   const handleSendMessage = async () => {
@@ -163,6 +247,17 @@ const AIAssistant: React.FC = () => {
       timestamp: new Date(),
     };
 
+    // 如果是新对话，用首条用户消息前20字符更新标题
+    try {
+      const conv = conversations.find(c => c.id === conversationId);
+      if (conv && (!conv.title || conv.title === '新对话')) {
+        const snippet = userMessage.content.slice(0, 20);
+        await updateConversation(conversationId, { title: snippet });
+      }
+    } catch (e) {
+      console.warn('更新会话标题失败:', e);
+    }
+
     addMessage(userMessage);
     setInputValue('');
     setLoading(true);
@@ -172,31 +267,71 @@ const AIAssistant: React.FC = () => {
       // 先保存用户消息到会话
       await saveMessageToConversation(conversationId, userMessage);
 
+      // 收集最近的文件附件（从近到远，最多2个）
+      const recentFiles = [...messages].reverse().filter(m => {
+        const s = String(m.content || '');
+        // 识别 Markdown 图片或链接，支持任意 /api/ai-assistant/** 或 http(s) 资源
+        return /!\[[^\]]*\]\(([^)]+)\)|\[[^\]]+\]\((https?:\/\/[^\s)]+|\/api\/ai\-assistant\/[^\s)]+)\)/i.test(s);
+      }).slice(0, 2).map(m => {
+        const s = String(m.content || '');
+        const match = s.match(/!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/api\/ai\-assistant\/[^\s)]+)\)/i);
+        const filename = (match && (match[1] || match[3])) ? (match[1] || match[3]) : 'attachment';
+        const url = match ? (match[2] || match[4] || '') : '';
+        let mime = 'application/octet-stream';
+        if (/\.pdf(\?|$)/i.test(url) || /\.pdf(\?|$)/i.test(filename)) mime = 'application/pdf';
+        else if (/\.docx?(\?|$)/i.test(url) || /\.docx?(\?|$)/i.test(filename)) mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        else if (/\.xlsx?(\?|$)/i.test(url) || /\.xlsx?(\?|$)/i.test(filename)) mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        else if (/\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(url) || /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i.test(filename)) mime = 'image/*';
+        return { url, filename, mime };
+      });
+
+      // 将文件链接作为参考附在消息尾部，防止后端未实现 attachments 时丢失上下文
+      const refText = recentFiles.length
+        ? '\n\n参考文件：\n' + recentFiles.map((f, idx) => `${idx + 1}. ${f.filename}: ${f.url}`).join('\n')
+        : '';
+
       const response = await fetch('http://localhost:5001/api/ai-assistant/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          'X-Tenant-ID': localStorage.getItem('tenantId') || ''
         },
         body: JSON.stringify({
-          message: userMessage.content,
+          message: userMessage.content + refText,
           context: messages.slice(-5).map(msg => ({
             type: msg.type,
             content: msg.content,
             timestamp: msg.timestamp.toISOString()
           })),
           settings: aiSettings,
-          conversationId: conversationId
+          conversationId: conversationId,
+          attachments: recentFiles
         })
       });
 
       const result = await response.json();
+      // Debug: 记录一次服务端返回，便于定位字段
+      try { console.debug('[AI Chat][resp]', result); } catch {}
 
       if (result.success) {
+        const d = result?.data ?? {};
+        const responseText =
+          (typeof d.reply === 'string' && d.reply) ||
+          (typeof d.assistant_response === 'string' && d.assistant_response) ||
+          (typeof d.response === 'string' && d.response) ||
+          (typeof d.answer === 'string' && d.answer) ||
+          (typeof d.output === 'string' && d.output) ||
+          (typeof d.text === 'string' && d.text) ||
+          (typeof d.content === 'string' && d.content) ||
+          (d?.choices && d.choices[0]?.message?.content) ||
+          '';
         const aiResponse: Message = {
           id: (Date.now() + 1).toString(),
           type: 'assistant',
-          content: result.data?.response || result.response || '抱歉，我现在无法回答这个问题。',
+          content: responseText && typeof responseText === 'string' && responseText.trim()
+            ? responseText
+            : '抱歉，我现在无法回答这个问题。',
           timestamp: new Date(),
         };
         addMessage(aiResponse);
@@ -206,7 +341,7 @@ const AIAssistant: React.FC = () => {
         
         // 更新会话的最后消息
         await updateConversation(conversationId, {
-          lastMessage: userMessage.content,
+          lastMessage: aiResponse.content,
           timestamp: new Date()
         });
       } else {
@@ -227,28 +362,68 @@ const AIAssistant: React.FC = () => {
     }
   };
 
-  // 保存消息到会话
+  // 保存消息到会话（404 时自动创建新会话并重试一次）
   const saveMessageToConversation = async (conversationId: string, msg: Message) => {
-    try {
+    const doPost = async (convId: string): Promise<Response | null> => {
       const token = localStorage.getItem('token');
-      if (!token) return;
-
-      await fetch(`/api/ai-assistant/conversations/${conversationId}/messages`, {
+      const tenantId = localStorage.getItem('tenantId') || '';
+      if (!token) return null;
+      const contentStr = String(msg.content || '');
+      let inferredType: 'text' | 'image' | 'file' = 'text';
+      if (contentStr.trim().startsWith('![')) {
+        inferredType = 'image';
+      } else if (/\[[^\]]+\]\([^)]+\.(pdf|docx?|xlsx?)\)/i.test(contentStr)) {
+        inferredType = 'file';
+      }
+      const res = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${convId}/messages`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
+          'X-Tenant-ID': tenantId
         },
         body: JSON.stringify({
           role: msg.type,
           content: msg.content,
-          message_type: 'text',
+          message_type: inferredType,
           metadata: {
             timestamp: msg.timestamp.toISOString(),
             messageId: msg.id
           }
         })
       });
+      return res;
+    };
+
+
+
+
+
+    try {
+      let res = await doPost(conversationId);
+      if (res && res.status === 404) {
+        // 悬空会话，自动创建并重试一次
+        const newId = await handleCreateNewConversation();
+        if (newId) {
+          res = await doPost(newId);
+          if (!res.ok) {
+            console.warn('重试保存消息仍失败，状态：', res.status);
+          }
+        }
+      }
+
+      // 保存成功后，用后端返回的真实消息ID替换本地临时ID，便于后续删除
+      if (res && 'json' in res && typeof (res as any).json === 'function' && res.ok) {
+        try {
+          const body = await (res as Response).json().catch(() => ({}));
+          const serverMsgId = body?.data?.id || body?.id;
+          if (serverMsgId && typeof serverMsgId === 'string') {
+            setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, id: serverMsgId } : m)));
+          }
+        } catch (_e) {
+          // 忽略解析失败
+        }
+      }
     } catch (error) {
       console.error('保存消息失败:', error);
     }
@@ -258,7 +433,9 @@ const AIAssistant: React.FC = () => {
   const handleCreateNewConversation = async () => {
     const conversationId = await createConversation('新对话');
     if (conversationId) {
+      // 仅清空消息，不重置当前会话ID（后端已设置为新会话）
       resetConversation();
+      setCurrentConversationId(conversationId);
       return conversationId;
     }
     return null;
@@ -281,7 +458,7 @@ const AIAssistant: React.FC = () => {
         await handleExportConversation(conversationId);
         break;
       case 'delete':
-        Modal.confirm({
+        modal.confirm({
           title: '确认删除',
           content: '确定要删除这个对话吗？删除后无法恢复。',
           onOk: async () => {
@@ -378,9 +555,20 @@ const AIAssistant: React.FC = () => {
 
 
 
-  const handleDeleteMessage = (messageId: string) => {
-    // 这里应该删除消息
-    message.success('消息已删除');
+  const handleDeleteMessage = async (messageId: string) => {
+    // 无当前会话时，仅本地移除
+    if (!currentConversationId) {
+      const next = messages.filter(m => m.id !== messageId);
+      setMessages(next);
+      message.success('消息已删除');
+      return;
+    }
+    const ok = await deleteMessage(currentConversationId || '', messageId);
+    if (ok) {
+      message.success('消息已删除');
+    } else {
+      message.error('删除失败，请重试');
+    }
   };
 
   // 新建对话（UI处理）
@@ -388,21 +576,213 @@ const AIAssistant: React.FC = () => {
     handleCreateNewConversation();
   };
 
-  // 处理图片上传
-  const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+  // 处理图片上传：先将文件上传到后端获取URL -> 显示图片 -> 后台识别并追加结果
+  const handleImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) {
-      // TODO: 实现图片上传功能
-      message.info('图片上传功能待实现');
+    if (!file) return;
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') || '';
+      setLoading(true);
+
+      // 先上传文件（multipart）
+      const form = new FormData();
+      form.append('file', file);
+      const uploadRes = await fetch('/api/ai-assistant/upload-image', {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
+        },
+        body: form
+      });
+      const uploadJson = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || uploadJson.success === false) {
+        throw new Error(uploadJson.message || '图片上传失败');
+      }
+      const imageUrl = uploadJson?.data?.url as string;
+
+      // 在对话中展示图片（用markdown图片语法，走 ReactMarkdown 渲染），并保存到会话
+      const imgMsg: Message = {
+        id: Date.now().toString(),
+        type: 'assistant',
+        content: `![上传图片](${imageUrl})`,
+        timestamp: new Date(),
+      };
+      addMessage(imgMsg);
+      try {
+        let convId = currentConversationId;
+        if (!convId) {
+          convId = await handleCreateNewConversation();
+        }
+        if (convId) {
+          await saveMessageToConversation(convId, imgMsg);
+        }
+      } catch (e) {
+        console.warn('保存图片消息失败：', e);
+      }
+
+      // 异步识别（不阻塞UI）
+      const toBase64 = (f: File) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = reject;
+          reader.readAsDataURL(f);
+        });
+      const dataUrl = await toBase64(file);
+      fetch('/api/ai-assistant/recognize-image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
+        },
+        body: JSON.stringify({ image_data: dataUrl, filename: file.name })
+      }).then(r => r.json().catch(() => ({}))).then(result => {
+        const ok = result && (result.success !== false);
+        if (!ok) return;
+        const d = result?.data ?? {};
+        const text =
+          (typeof d.summary === 'string' && d.summary) ||
+          (typeof d.text === 'string' && d.text) ||
+          (typeof d.content === 'string' && d.content) ||
+          (typeof d.result === 'string' && d.result) ||
+          (Array.isArray(d.extracted_text) ? d.extracted_text.join('\n') : '') ||
+          '';
+        if (text) {
+          addMessage({
+            id: (Date.now() + 2).toString(),
+            type: 'assistant',
+            content: text,
+            timestamp: new Date(),
+          });
+        }
+      }).catch(() => void 0);
+
+      message.success('图片上传成功');
+    } catch (err) {
+      console.error('图片上传失败:', err);
+      message.error('图片上传失败');
+    } finally {
+      setLoading(false);
+      if (event.target) event.target.value = '';
     }
   };
 
   // 处理PDF上传
-  const handlePdfUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePdfUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) {
-      // TODO: 实现PDF上传功能
-      message.info('PDF上传功能待实现');
+    if (!file) return;
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') || '';
+      const form = new FormData();
+      form.append('file', file);
+      setLoading(true);
+
+      // 将“用户上传PDF”的提示加入对话
+      addMessage({
+        id: Date.now().toString(),
+        type: 'user',
+        content: `我上传了一个PDF：${file.name}`,
+        timestamp: new Date(),
+      });
+
+      const res = await fetch('/api/ai-assistant/analyze-document', {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
+        },
+        body: form,
+      });
+
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || result.success === false) {
+        throw new Error(result.message || 'PDF分析失败');
+      }
+
+      const d = result?.data ?? {};
+      const text =
+        (typeof d.summary === 'string' && d.summary) ||
+        (typeof d.text === 'string' && d.text) ||
+        (typeof d.content === 'string' && d.content) ||
+        (typeof d.result === 'string' && d.result) ||
+        (Array.isArray(d.pages) ? d.pages.map((p: any) => p.text).filter(Boolean).join('\n') : '') ||
+        'PDF已上传并分析成功。';
+
+      addMessage({
+        id: (Date.now() + 1).toString(),
+        type: 'assistant',
+        content: text,
+        timestamp: new Date(),
+      });
+
+      message.success('PDF分析成功');
+    } catch (err) {
+      console.error('PDF上传/分析失败:', err);
+      message.error('PDF上传或分析失败');
+    } finally {
+      setLoading(false);
+      // 允许重复选择同一文件
+      if (event.target) event.target.value = '';
+    }
+  };
+
+  // 处理文档上传（pdf / doc / docx / xls / xlsx）
+  const handleDocumentUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') || '';
+      setLoading(true);
+
+      // 确保存在会话
+      let conversationId = currentConversationId;
+      if (!conversationId) {
+        conversationId = await handleCreateNewConversation();
+        if (!conversationId) {
+          message.error('创建会话失败，请重试');
+          return;
+        }
+      }
+
+      // 上传文件（multipart）
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch('/api/ai-assistant/upload-file', {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
+        },
+        body: form,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.success === false) {
+        throw new Error(json.message || '文件上传失败');
+      }
+      const fileUrl: string = json?.data?.url || json?.url || '';
+
+      // 在对话中插入可点击的文件链接，并持久化
+      const linkMsg: Message = {
+        id: Date.now().toString(),
+        type: 'user',
+        content: `[${file.name}](${fileUrl})`,
+        timestamp: new Date(),
+      };
+      addMessage(linkMsg);
+      await saveMessageToConversation(conversationId, linkMsg);
+
+      message.success('文件上传成功');
+    } catch (err) {
+      console.error('文件上传失败:', err);
+      message.error('文件上传失败');
+    } finally {
+      setLoading(false);
+      if (event.target) event.target.value = '';
     }
   };
 
@@ -416,12 +796,25 @@ const AIAssistant: React.FC = () => {
       }
 
       // 获取会话的完整消息历史
-      const response = await fetch(`/api/conversations/${conversationId}/messages`);
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') || '';
+      const response = await fetch(`/api/ai-assistant/conversations/${conversationId}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-ID': tenantId } : {})
+        }
+      });
       if (!response.ok) {
         throw new Error('获取会话消息失败');
       }
       
-      const messages = await response.json();
+      const detail = await response.json();
+      const messages = (detail?.data?.messages || []).map((m: any) => ({
+        type: m.role === 'user' ? 'user' : 'assistant',
+        content: m.content,
+        timestamp: m.timestamp || m.created_at || Date.now()
+      }));
       
       // 生成导出内容
       const exportContent = [
@@ -453,8 +846,28 @@ const AIAssistant: React.FC = () => {
   };
 
   // 预处理LaTeX公式格式
-  const preprocessLatex = (content: string) => {
+  const sanitizeAssistantText = (text: string) => {
+  if (!text) return text;
+  try {
+    // 删除 <think> ... </think> 片段
+    let s = text.replace(/<\s*think\s*>[\s\S]*?<\s*\/\s*think\s*>/gi, '');
+    // 删除孤立的 <think> 或 </think> 标签
+    s = s.replace(/<\s*\/?\s*think\s*>/gi, '');
+    return s;
+  } catch {
+    return text;
+  }
+};
+
+const preprocessLatex = (content: string) => {
     let processed = content;
+
+    // 若包含 Markdown 链接或图片语法，直接跳过，避免破坏 ![alt](url) / [text](url)
+    const hasMdImage = /\!\[[^\]]*?\]\([^)]+?\)/.test(processed);
+    const hasMdLink = /\[[^\]]*?\]\([^)]+?\)/.test(processed);
+    if (hasMdImage || hasMdLink) {
+      return processed;
+    }
     
     // 如果内容已经包含标准LaTeX格式，直接返回
     if (processed.includes('\\[') || processed.includes('\\(')) {
@@ -516,14 +929,23 @@ const AIAssistant: React.FC = () => {
               </div>
             ) : (
               <div className="message-text">
-                {isUser ? (
+                {false ? (
                   <Text>{msg.content}</Text>
                 ) : (
                   <div className="markdown-content">
                      <ReactMarkdown
                        remarkPlugins={[remarkGfm, remarkMath]}
-                       rehypePlugins={[rehypeKatex, rehypeHighlight, rehypeRaw]}
+                       rehypePlugins={[rehypeKatex, rehypeHighlight]}
+                       skipHtml
                        components={{
+                         img: ({ src, alt }) => (
+                           <img
+                             src={String(src)}
+                             alt={String(alt || '')}
+                             loading="lazy"
+                             style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
+                           />
+                         ),
                          // 自定义代码块渲染
                          code: ({ className, children, ...props }: any) => {
                            const match = /language-(\w+)/.exec(className || '');
@@ -538,6 +960,12 @@ const AIAssistant: React.FC = () => {
                              </pre>
                            );
                          },
+                         // 自定义链接渲染：新窗口打开
+                         a: ({ href, children }) => (
+                           <a href={String(href)} target="_blank" rel="noopener noreferrer">
+                             {children}
+                           </a>
+                         ),
                          // 自定义表格渲染
                          table: ({ children }) => (
                            <table style={{ 
@@ -569,7 +997,7 @@ const AIAssistant: React.FC = () => {
                          ),
                        }}
                      >
-                       {preprocessLatex(msg.content)}
+                       {preprocessLatex(sanitizeAssistantText(msg.content))}
                      </ReactMarkdown>
                    </div>
                 )}
@@ -667,6 +1095,8 @@ const AIAssistant: React.FC = () => {
               </Text>
             </div>
             <Dropdown
+              destroyOnHidden
+              getPopupContainer={(node) => (node && node.parentElement) ? node.parentElement : document.body}
               menu={{
                 items: [
                   { key: 'star', label: conv.starred ? '取消收藏' : '收藏', icon: <StarOutlined /> },
@@ -852,7 +1282,7 @@ const AIAssistant: React.FC = () => {
                   onClick={() => fileInputRef.current?.click()}
                 />
               </Tooltip>
-              <Tooltip title="上传PDF">
+              <Tooltip title="上传文档">
                 <Button
                   type="text"
                   icon={<FilePdfOutlined />}
@@ -904,8 +1334,8 @@ const AIAssistant: React.FC = () => {
       <input
         ref={pdfInputRef}
         type="file"
-        accept=".pdf"
-        onChange={handlePdfUpload}
+        accept=".pdf,.doc,.docx,.xls,.xlsx"
+        onChange={handleDocumentUpload}
         style={{ display: 'none' }}
       />
 
@@ -924,6 +1354,7 @@ const AIAssistant: React.FC = () => {
       <Modal
         title="重命名对话"
         open={renameModalVisible}
+        destroyOnHidden
         onOk={async () => {
           if (newConversationTitle.trim() && renamingConversationId) {
             await updateConversation(renamingConversationId, { title: newConversationTitle.trim() });

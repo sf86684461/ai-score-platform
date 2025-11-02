@@ -14,22 +14,22 @@ License: Apache License 2.0
 
 
 from flask import request, jsonify, g
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from . import api_bp
 from models import Subject, Chapter, KnowledgePoint, SubKnowledgePoint, ExamPaper, KnowledgeGraph
 from utils.database import db
 from utils.response import success_response, error_response
-from utils.decorators import admin_required
+from utils.decorators import admin_required, tenant_required
 from sqlalchemy import desc, func
 
 @api_bp.route('/subjects', methods=['GET'])
 @jwt_required()
+@tenant_required
 def get_subjects():
     """获取学科列表"""
     try:
         # 从JWT token中获取tenant_id
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else g.get('tenant_id')
+        tenant_id = getattr(g.current_user, 'tenant_id', None) or g.get('tenant_id')
         include_stats = request.args.get('include_stats', 'false').lower() == 'true'
         
         query = Subject.query.filter_by(tenant_id=tenant_id, is_active=True)
@@ -70,6 +70,8 @@ def get_subjects():
 @admin_required
 def create_subject():
     """创建学科"""
+    if request.method == 'OPTIONS':
+        return success_response(message='OK')
     try:
         data = request.get_json()
         
@@ -77,7 +79,7 @@ def create_subject():
         if not data.get('name'):
             return error_response('Subject name is required', 400)
         
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         
         # 检查学科名称是否已存在
         existing = Subject.query.filter_by(
@@ -117,7 +119,7 @@ def create_subject():
 def get_subject(subject_id):
     """获取学科详情"""
     try:
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         include_chapters = request.args.get('include_chapters', 'false').lower() == 'true'
         
         subject = Subject.query.filter_by(
@@ -145,13 +147,13 @@ def get_subject(subject_id):
     except Exception as e:
         return error_response(f'Failed to get subject: {str(e)}', 500)
 
-@api_bp.route('/subjects/<subject_id>', methods=['PUT'])
+@api_bp.route('/subjects/<subject_id>', methods=['PUT', 'OPTIONS'])
 @jwt_required()
 @admin_required
 def update_subject(subject_id):
     """更新学科"""
     try:
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         subject = Subject.query.filter_by(
             id=subject_id,
             tenant_id=tenant_id
@@ -190,15 +192,14 @@ def update_subject(subject_id):
         db.session.rollback()
         return error_response(f'Failed to update subject: {str(e)}', 500)
 
-@api_bp.route('/subjects/<subject_id>', methods=['DELETE'])
+@api_bp.route('/subjects/<subject_id>', methods=['DELETE', 'OPTIONS'])
 @jwt_required()
 @admin_required
 def delete_subject(subject_id):
     """删除学科"""
     try:
         # 从JWT token中获取tenant_id
-        current_user_identity = get_jwt_identity()
-        tenant_id = current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else g.get('tenant_id')
+        tenant_id = getattr(g.current_user, 'tenant_id', None) or g.get('tenant_id')
         
         subject = Subject.query.filter_by(
             id=subject_id,
@@ -223,7 +224,7 @@ def delete_subject(subject_id):
 def get_chapters(subject_id):
     """获取学科章节列表"""
     try:
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         include_knowledge_points = request.args.get('include_knowledge_points', 'false').lower() == 'true'
         
         # 验证学科存在
@@ -263,13 +264,15 @@ def get_chapters(subject_id):
     except Exception as e:
         return error_response(f'Failed to get chapters: {str(e)}', 500)
 
-@api_bp.route('/subjects/<subject_id>/chapters', methods=['POST'])
+@api_bp.route('/subjects/<subject_id>/chapters', methods=['POST', 'OPTIONS'])
 @jwt_required()
 @admin_required
 def create_chapter(subject_id):
     """创建章节"""
+    if request.method == 'OPTIONS':
+        return success_response(message='OK')
     try:
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         
         # 验证学科存在
         subject = Subject.query.filter_by(
@@ -364,6 +367,8 @@ def get_chapter(chapter_id):
 @admin_required
 def update_chapter(chapter_id):
     """更新章节"""
+    if request.method == 'OPTIONS':
+        return success_response(message='OK')
     try:
         chapter = Chapter.query.filter_by(
             id=chapter_id,
@@ -408,6 +413,8 @@ def update_chapter(chapter_id):
 @admin_required
 def delete_chapter(chapter_id):
     """删除章节"""
+    if request.method == 'OPTIONS':
+        return success_response(message='OK')
     try:
         chapter = Chapter.query.filter_by(
             id=chapter_id,
@@ -431,10 +438,11 @@ def delete_chapter(chapter_id):
 
 @api_bp.route('/subjects/<subject_id>/statistics', methods=['GET'])
 @jwt_required()
+@tenant_required
 def get_subject_statistics(subject_id):
     """获取学科统计信息"""
     try:
-        tenant_id = g.get('tenant_id')
+        tenant_id = getattr(g, 'current_user', None).tenant_id if hasattr(g, 'current_user') and getattr(g.current_user, 'tenant_id', None) else (getattr(getattr(g, 'current_tenant', None), 'id', None))
         
         subject = Subject.query.filter_by(
             id=subject_id, tenant_id=tenant_id, is_active=True

@@ -105,6 +105,22 @@ class AIModelConfig(db.Model):
         db.session.commit()
     
     def to_dict(self, include_sensitive=False):
+        # 安全获取 features 列表
+        features = self.supported_features or []
+        if not isinstance(features, list):
+            try:
+                # 若库里是字符串/其他类型，尽力转换
+                features = list(features) if features else []
+            except Exception:
+                features = []
+
+        # 兼容：从属性或 features 推导三项布尔能力
+        def _bool_attr(name: str, token: str) -> bool:
+            val = getattr(self, name, None)
+            if isinstance(val, bool):
+                return val
+            return token in features
+
         data = {
             'id': str(self.id),
             'model_name': self.model_name,
@@ -117,7 +133,7 @@ class AIModelConfig(db.Model):
             'top_p': self.top_p,
             'frequency_penalty': self.frequency_penalty,
             'presence_penalty': self.presence_penalty,
-            'supported_features': self.supported_features,
+            'supported_features': features,
             'use_cases': self.use_cases,
             'rate_limit': self.rate_limit,
             'timeout': self.timeout,
@@ -127,6 +143,10 @@ class AIModelConfig(db.Model):
             'current_usage': self.current_usage,
             'is_active': self.is_active,
             'is_default': self.is_default,
+            # 兼容输出三项布尔能力
+            'supports_streaming': _bool_attr('supports_streaming', 'streaming'),
+            'supports_function_calling': _bool_attr('supports_function_calling', 'function_calling'),
+            'supports_vision': _bool_attr('supports_vision', 'vision'),
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None
         }

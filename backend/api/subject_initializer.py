@@ -172,6 +172,8 @@ def _run_initialization_task(task_id, tenant_id, force_update, user_id, app_cont
 @jwt_required()
 @admin_required
 def initialize_subjects():
+    if request.method == 'OPTIONS':
+      return success_response(message='OK')
     """
     初始化九大学科（异步任务）
     

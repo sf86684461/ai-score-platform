@@ -10,7 +10,6 @@ import {
   Input,
   Select,
   Upload,
-  message,
   Tag,
   Space,
   Statistic,
@@ -20,7 +19,8 @@ import {
   Spin,
   Alert,
   Switch,
-  Tooltip
+  Tooltip,
+  App as AntdApp
 } from 'antd';
 import {
   UploadOutlined,
@@ -29,7 +29,9 @@ import {
   DeleteOutlined,
   CloudDownloadOutlined,
   SearchOutlined,
-  FileTextOutlined
+  FileTextOutlined,
+  ReloadOutlined,
+  DownloadOutlined
 } from '@ant-design/icons';
 import { useAuthStore } from '../stores/authStore';
 import { examPaperApi } from '../services/api';
@@ -48,7 +50,7 @@ interface ExamPaper {
   difficulty_level: number;
   question_count: number;
   total_score: number;
-  parse_status: 'pending' | 'parsing' | 'completed' | 'failed';
+  parse_status: 'pending' | 'processing' | 'parsing' | 'completed' | 'failed';
   file_size: number;
   file_type: string;
   download_count: number;
@@ -84,42 +86,67 @@ const ExamPaperManagement: React.FC = () => {
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [selectedPaper, setSelectedPaper] = useState<ExamPaper | null>(null);
   const [updating, setUpdating] = useState(false);
+  const { message } = AntdApp.useApp();
 
   useEffect(() => {
-    loadData();
-    // 检查URL参数，如果有学科筛选参数则自动设置
+    // 先解析URL参数，再触发加载，避免第一次加载没有科目筛选
     const urlParams = new URLSearchParams(location.search);
-    const subjectId = urlParams.get('subject');
-    const subjectName = urlParams.get('subjectName');
+    const subjectId = urlParams.get('subject') || undefined;
     if (subjectId) {
       setFilterSubject(subjectId);
-      // 移除重复的筛选提示，避免与知识图谱页面的提示重复
     }
+    loadData(subjectId);
   }, [location.search]);
 
-  const loadData = async () => {
+  const loadData = async (overrideSubjectId?: string) => {
     if (!token) {
       message.error('请先登录');
       return;
     }
 
+    const subjectId = overrideSubjectId ?? (filterSubject || undefined);
     setLoading(true);
     try {
       const [papersResponse, subjectsResponse] = await Promise.all([
-        examPaperApi.getExamPapers(token),
+        examPaperApi.getExamPapers(token, subjectId),
         examPaperApi.getSubjects(token)
       ]);
-      // 处理试卷数据 - 后端返回的数据结构是 { data: { papers: [...] } }
-      const papersData = papersResponse.data?.papers || papersResponse.data || [];
+      // api 拦截器已返回 data，这里优先按已解包数据处理，同时兼容后端偶发的 data 包裹
+      const papersData = (papersResponse?.papers) ?? (papersResponse as any)?.data?.papers ?? [];
       setPapers(Array.isArray(papersData) ? papersData : []);
       
-      // 处理科目数据 - 后端返回的数据结构是 { data: [...] }
-      setSubjects(Array.isArray(subjectsResponse.data) ? subjectsResponse.data : []);
+      const subjectsData = (subjectsResponse as any)?.data ?? subjectsResponse ?? [];
+      setSubjects(Array.isArray(subjectsData) ? subjectsData : []);
     } catch (error) {
       console.error('Failed to load data:', error);
       message.error('加载数据失败');
     } finally {
       setLoading(false);
+    }
+  };
+
+  // 下载试卷并自增下载数
+  const handleDownloadPaper = async (paper: ExamPaper) => {
+    if (!token) {
+      message.error('请先登录');
+      return;
+    }
+    try {
+      const blob: any = await examPaperApi.downloadExamPaper(token, paper.id);
+      const url = window.URL.createObjectURL(new Blob([blob]));
+      const link = document.createElement('a');
+      link.href = url;
+      const ext = (paper.file_type ? `.${paper.file_type}` : '') || '';
+      link.download = `${paper.title || 'exam-paper'}${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      // 下载成功后刷新一次，更新 download_count
+      loadData();
+    } catch (error: any) {
+      console.error('Download paper failed:', error);
+      message.error(error?.response?.data?.message || error?.message || '下载失败');
     }
   };
 
@@ -129,23 +156,53 @@ const ExamPaperManagement: React.FC = () => {
       return;
     }
 
-    const { file } = values;
-    if (!file || !file.fileList || file.fileList.length === 0) {
+    const fileList = values?.file as any[];
+    if (!Array.isArray(fileList) || fileList.length === 0) {
       message.error('请选择文件');
       return;
     }
 
     setUploading(true);
     try {
+      const originFile = (fileList[0] as any)?.originFileObj || (fileList[0] as any)?.file || fileList[0];
       const formData = {
         ...values,
-        file: file.fileList[0].originFileObj
+        file: originFile
       };
-      await examPaperApi.uploadExamPaper(token, formData.file, formData);
-      message.success('上传成功');
+      const res: any = await examPaperApi.uploadExamPaper(token, formData.file as File, formData);
+      message.success('上传成功，正在后台解析...');
       setUploadModalVisible(false);
       uploadForm.resetFields();
+      // 立即刷新一次列表
       loadData();
+      // 轮询解析状态，最多 2 分钟
+      const paperId = res?.data?.id || res?.id;
+      if (paperId) {
+        const start = Date.now();
+        const poll = async () => {
+          try {
+            const st: any = await examPaperApi.getParseStatus(token, paperId);
+            if (st?.data?.parse_status === 'completed' || st?.parse_status === 'completed') {
+              message.success('解析完成');
+              loadData();
+              return;
+            }
+            if (st?.data?.parse_status === 'failed' || st?.parse_status === 'failed') {
+              message.error(st?.data?.parse_result?.error || st?.parse_result?.error || '解析失败');
+              loadData();
+              return;
+            }
+            if (Date.now() - start < 120000) {
+              setTimeout(poll, 2000);
+            } else {
+              message.warning('解析超时，请稍后在列表中查看状态');
+            }
+          } catch (e) {
+            if (Date.now() - start < 120000) setTimeout(poll, 2000);
+          }
+        };
+        setTimeout(poll, 2000);
+      }
     } catch (error) {
       console.error('Upload failed:', error);
       message.error('上传失败');
@@ -162,16 +219,26 @@ const ExamPaperManagement: React.FC = () => {
 
     setDownloading(true);
     try {
-      await examPaperApi.downloadSubjectPapers(token, values.subject_id, values.years);
-      message.success('开始抓取试卷，请稍后查看');
-      setDownloadModalVisible(false);
-      downloadForm.resetFields();
-      setTimeout(() => {
-        loadData();
-      }, 2000);
-    } catch (error) {
+      const res: any = await examPaperApi.downloadSubjectPapers(token, values.subject_id, values.years);
+      const status = res?.data?.status || res?.status; // 兼容后端data内的status
+      const msg = res?.message || res?.data?.message;
+      if (status === 'failed') {
+        message.error(msg || '下载失败');
+      } else {
+        message.success(msg || '开始抓取试卷，请稍后查看');
+        setDownloadModalVisible(false);
+        downloadForm.resetFields();
+        // 如果刚选择了科目，确保按该科目刷新
+        setFilterSubject(values.subject_id);
+        loadData(values.subject_id);
+        // 2秒后重试刷新，最多两次
+        setTimeout(() => { loadData(values.subject_id); }, 2000);
+        setTimeout(() => { loadData(values.subject_id); }, 5000);
+        setTimeout(() => { loadData(values.subject_id); }, 10000);
+      }
+    } catch (error: any) {
       console.error('Download failed:', error);
-      message.error('下载失败');
+      message.error(error?.response?.data?.message || error?.message || '下载失败');
     } finally {
       setDownloading(false);
     }
@@ -193,6 +260,23 @@ const ExamPaperManagement: React.FC = () => {
     }
   };
 
+  // 重新解析试卷
+  const handleReparse = async (paperId: string) => {
+    if (!token) {
+      message.error('请先登录');
+      return;
+    }
+    try {
+      const res: any = await examPaperApi.reparseExamPaper(token, paperId, true);
+      const count = res?.data?.question_count ?? res?.question_count;
+      message.success(typeof count === 'number' ? `重新解析完成，题目数：${count}` : '重新解析完成');
+      loadData();
+    } catch (error: any) {
+      console.error('Reparse failed:', error);
+      message.error(error?.response?.data?.message || error?.message || '重新解析失败');
+    }
+  };
+
   // 查看试卷详情
   const handleView = async (paper: ExamPaper) => {
     if (!token) {
@@ -202,11 +286,12 @@ const ExamPaperManagement: React.FC = () => {
 
     try {
       const response = await examPaperApi.getExamPaper(token, paper.id);
-      setSelectedPaper(response.data);
+      const paperData = response?.data ?? response;
+      setSelectedPaper(paperData);
       setViewModalVisible(true);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Get paper details failed:', error);
-      message.error('获取试卷详情失败');
+      message.error(error?.response?.data?.message || '获取试卷详情失败');
     }
   };
 
@@ -230,9 +315,9 @@ const ExamPaperManagement: React.FC = () => {
         tags: response.data.tags?.join(',') || ''
       });
       setEditModalVisible(true);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Get paper details failed:', error);
-      message.error('获取试卷详情失败');
+      message.error(error?.response?.data?.message || '获取试卷详情失败');
     }
   };
 
@@ -266,6 +351,7 @@ const ExamPaperManagement: React.FC = () => {
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'completed': return 'success';
+      case 'processing':
       case 'parsing': return 'processing';
       case 'pending': return 'default';
       case 'failed': return 'error';
@@ -276,6 +362,7 @@ const ExamPaperManagement: React.FC = () => {
   const getStatusText = (status: string) => {
     switch (status) {
       case 'completed': return '已解析';
+      case 'processing':
       case 'parsing': return '解析中';
       case 'pending': return '待解析';
       case 'failed': return '解析失败';
@@ -291,12 +378,18 @@ const ExamPaperManagement: React.FC = () => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
+  // 统一过滤标签中不需要展示的项
+  const filterTags = (tags?: string[]) => {
+    if (!Array.isArray(tags)) return [];
+    return tags.filter(t => (t || '').trim().toLowerCase() !== 'shijuan1.com');
+  };
+
   const filteredPapers = Array.isArray(papers) ? papers.filter(paper => {
-    const matchesSearch = paper.title.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = (paper.title || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesSubject = !filterSubject || paper.subject_id === filterSubject;
     const matchesYear = !filterYear || paper.year === filterYear;
-    const matchesTag = !filterTag || (paper.tags && paper.tags.some(tag => 
-      tag.toLowerCase().includes(filterTag.toLowerCase())
+    const matchesTag = !filterTag || (Array.isArray(paper.tags) && paper.tags.some(tag => 
+      (tag || '').toLowerCase().includes(filterTag.toLowerCase())
     ));
     return matchesSearch && matchesSubject && matchesYear && matchesTag;
   }) : [];
@@ -341,13 +434,16 @@ const ExamPaperManagement: React.FC = () => {
       title: '标签',
       dataIndex: 'tags',
       key: 'tags',
-      render: (tags: string[]) => (
-        <Space wrap>
-          {tags && tags.length > 0 ? tags.map((tag, index) => (
-            <Tag key={index} color="blue">{tag}</Tag>
-          )) : <span style={{ color: '#999' }}>无标签</span>}
-        </Space>
-      )
+      render: (tags: string[]) => {
+        const shown = filterTags(tags);
+        return (
+          <Space wrap>
+            {shown && shown.length > 0 ? shown.map((tag, index) => (
+              <Tag key={index} color="blue">{tag}</Tag>
+            )) : <span style={{ color: '#999' }}>无标签</span>}
+          </Space>
+        );
+      }
     },
     {
       title: '解析状态',
@@ -391,8 +487,30 @@ const ExamPaperManagement: React.FC = () => {
           >
             编辑
           </Button>
+          <Button
+            type="link"
+            icon={<DownloadOutlined />}
+            size="small"
+            onClick={() => handleDownloadPaper(record)}
+          >
+            下载
+          </Button>
           <Popconfirm
-            title="确定要删除这份试卷吗？"
+            title="确定要重新解析这份试卷吗？这将清空旧题目并重新识别。"
+            onConfirm={() => handleReparse(record.id)}
+            okText="确定"
+            cancelText="取消"
+          >
+            <Button
+              type="link"
+              icon={<ReloadOutlined />}
+              size="small"
+            >
+              重新解析
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title="确定要删除这份试卷吗？此操作将删除数据库记录及其题目。"
             onConfirm={() => handleDelete(record.id)}
             okText="确定"
             cancelText="取消"
@@ -412,6 +530,7 @@ const ExamPaperManagement: React.FC = () => {
   ];
 
   return (
+    <AntdApp>
     <div style={{ padding: '24px' }}>
       <Title level={2}>试卷管理</Title>
 
@@ -617,12 +736,15 @@ const ExamPaperManagement: React.FC = () => {
           <Form.Item
             name="file"
             label="试卷文件"
+            valuePropName="fileList"
+            getValueFromEvent={(e) => Array.isArray(e) ? e : e?.fileList}
             rules={[{ required: true, message: '请选择试卷文件' }]}
           >
             <Upload
               beforeUpload={() => false}
               maxCount={1}
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+              listType="text"
             >
               <Button icon={<UploadOutlined />}>选择文件</Button>
             </Upload>
@@ -742,9 +864,9 @@ const ExamPaperManagement: React.FC = () => {
                   </Tag>
                 </p>
                 <p><strong>标签：</strong>
-                  {selectedPaper.tags && selectedPaper.tags.length > 0 ? (
+                  {filterTags(selectedPaper.tags).length > 0 ? (
                     <Space>
-                      {selectedPaper.tags.map((tag, index) => (
+                      {filterTags(selectedPaper.tags).map((tag, index) => (
                         <Tag key={index} color="blue">{tag}</Tag>
                       ))}
                     </Space>
@@ -869,6 +991,7 @@ const ExamPaperManagement: React.FC = () => {
         </Form>
       </Modal>
     </div>
+    </AntdApp>
   );
 };
 
