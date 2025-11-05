@@ -239,7 +239,7 @@ class DocumentAnalysis(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     
     # 关系
-    document = db.relationship('Document', backref='analyses')
+    document = db.relationship('Document', backref=db.backref('analyses', cascade='all, delete-orphan'))
     
     def to_dict(self):
         return {

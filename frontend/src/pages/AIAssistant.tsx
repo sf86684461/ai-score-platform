@@ -188,7 +188,17 @@ const AIAssistant: React.FC = () => {
           'X-Tenant-ID': tenantId
         }
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (res.status === 404) {
+          // 会话在后端不存在：从列表移除并创建新会话
+          try {
+            await deleteConversation(convId);
+          } catch {}
+          const nid = await handleCreateNewConversation();
+          if (nid) return; // 新会话创建后由 effect 自动加载
+        }
+        return;
+      }
       const detail = await res.json();
       const msgs = (detail?.data?.messages || []).map((m: any) => ({
         id: (m.id ?? (String(Date.now()) + '-' + String(Math.random()))).toString(),
@@ -290,7 +300,7 @@ const AIAssistant: React.FC = () => {
         ? '\n\n参考文件：\n' + recentFiles.map((f, idx) => `${idx + 1}. ${f.filename}: ${f.url}`).join('\n')
         : '';
 
-      const response = await fetch('http://localhost:5001/api/ai-assistant/chat', {
+      const response = await fetch('/api/ai-assistant/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -375,7 +385,7 @@ const AIAssistant: React.FC = () => {
       } else if (/\[[^\]]+\]\([^)]+\.(pdf|docx?|xlsx?)\)/i.test(contentStr)) {
         inferredType = 'file';
       }
-      const res = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${convId}/messages`, {
+      const res = await fetch(`/api/ai-assistant/conversations/${convId}/messages`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -406,7 +416,7 @@ const AIAssistant: React.FC = () => {
         const newId = await handleCreateNewConversation();
         if (newId) {
           res = await doPost(newId);
-          if (!res.ok) {
+          if (res && !res.ok) {
             console.warn('重试保存消息仍失败，状态：', res.status);
           }
         }

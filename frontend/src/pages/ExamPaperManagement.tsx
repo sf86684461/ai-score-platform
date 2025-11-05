@@ -20,7 +20,8 @@ import {
   Alert,
   Switch,
   Tooltip,
-  App as AntdApp
+  App as AntdApp,
+  Tabs
 } from 'antd';
 import {
   UploadOutlined,
@@ -36,6 +37,7 @@ import {
 import { useAuthStore } from '../stores/authStore';
 import { examPaperApi } from '../services/api';
 import { useLocation } from 'react-router-dom';
+import QuestionListGrouped from '../components/QuestionListGrouped';
 
 const { Title } = Typography;
 const { Option } = Select;
@@ -838,45 +840,73 @@ const ExamPaperManagement: React.FC = () => {
             关闭
           </Button>
         ]}
-        width={800}
+        width={1200}
+        destroyOnClose
       >
         {selectedPaper && (
-          <div>
-            <Row gutter={16}>
-              <Col span={12}>
-                <p><strong>试卷标题：</strong>{selectedPaper.title}</p>
-                <p><strong>考试类型：</strong>{selectedPaper.exam_type}</p>
-                <p><strong>年份：</strong>{selectedPaper.year}</p>
-                <p><strong>地区：</strong>{selectedPaper.region}</p>
-              </Col>
-              <Col span={12}>
-                <p><strong>难度等级：</strong>{selectedPaper.difficulty_level}</p>
-                <p><strong>题目数量：</strong>{selectedPaper.question_count}</p>
-                <p><strong>总分：</strong>{selectedPaper.total_score}</p>
-                <p><strong>文件大小：</strong>{formatFileSize(selectedPaper.file_size)}</p>
-              </Col>
-            </Row>
-            <Row gutter={16}>
-              <Col span={24}>
-                <p><strong>解析状态：</strong>
-                  <Tag color={getStatusColor(selectedPaper.parse_status)}>
-                    {getStatusText(selectedPaper.parse_status)}
-                  </Tag>
-                </p>
-                <p><strong>标签：</strong>
-                  {filterTags(selectedPaper.tags).length > 0 ? (
-                    <Space>
-                      {filterTags(selectedPaper.tags).map((tag, index) => (
-                        <Tag key={index} color="blue">{tag}</Tag>
-                      ))}
-                    </Space>
-                  ) : <span style={{ color: '#999' }}>无标签</span>}
-                </p>
-                <p><strong>创建时间：</strong>{new Date(selectedPaper.created_at).toLocaleString()}</p>
-                <p><strong>更新时间：</strong>{new Date(selectedPaper.updated_at).toLocaleString()}</p>
-              </Col>
-            </Row>
-          </div>
+          <Tabs defaultActiveKey="1" destroyInactiveTabPane>
+            <Tabs.TabPane tab="基本信息" key="1">
+              <Row gutter={16}>
+                <Col span={12}>
+                  <p><strong>试卷标题：</strong>{selectedPaper.title}</p>
+                  <p><strong>考试类型：</strong>{selectedPaper.exam_type}</p>
+                  <p><strong>年份：</strong>{selectedPaper.year}</p>
+                  <p><strong>地区：</strong>{selectedPaper.region}</p>
+                </Col>
+                <Col span={12}>
+                  <p><strong>难度等级：</strong>{selectedPaper.difficulty_level}</p>
+                  <p><strong>题目数量：</strong>{selectedPaper.question_count}</p>
+                  <p><strong>总分：</strong>{selectedPaper.total_score}</p>
+                  <p><strong>文件大小：</strong>{formatFileSize(selectedPaper.file_size)}</p>
+                </Col>
+              </Row>
+              <Row gutter={16}>
+                <Col span={24}>
+                  <p><strong>解析状态：</strong>
+                    <Tag color={getStatusColor(selectedPaper.parse_status)}>
+                      {getStatusText(selectedPaper.parse_status)}
+                    </Tag>
+                  </p>
+                  <p><strong>标签：</strong>
+                    {filterTags(selectedPaper.tags).length > 0 ? (
+                      <Space>
+                        {filterTags(selectedPaper.tags).map((tag, index) => (
+                          <Tag key={index} color="blue">{tag}</Tag>
+                        ))}
+                      </Space>
+                    ) : <span style={{ color: '#999' }}>无标签</span>}
+                  </p>
+                  <p><strong>创建时间：</strong>{new Date(selectedPaper.created_at).toLocaleString()}</p>
+                  <p><strong>更新时间：</strong>{new Date(selectedPaper.updated_at).toLocaleString()}</p>
+                </Col>
+              </Row>
+            </Tabs.TabPane>
+            <Tabs.TabPane tab={`题目列表 (${selectedPaper.question_count || 0}题)`} key="2">
+              {selectedPaper.parse_status === 'completed' && token ? (
+                <QuestionListGrouped paperId={selectedPaper.id} token={token} />
+              ) : selectedPaper.parse_status === 'completed' && !token ? (
+                <Alert
+                  message="未登录"
+                  description="请先登录后查看题目列表"
+                  type="warning"
+                  showIcon
+                />
+              ) : (
+                <Alert
+                  message="试卷尚未解析完成"
+                  description={
+                    selectedPaper.parse_status === 'processing' || selectedPaper.parse_status === 'parsing'
+                      ? '试卷正在解析中，请稍候...' 
+                      : selectedPaper.parse_status === 'failed'
+                      ? '试卷解析失败，请重新上传或联系管理员'
+                      : '试卷等待解析'
+                  }
+                  type={selectedPaper.parse_status === 'processing' || selectedPaper.parse_status === 'parsing' ? 'info' : 'warning'}
+                  showIcon
+                />
+              )}
+            </Tabs.TabPane>
+          </Tabs>
         )}
       </Modal>
 

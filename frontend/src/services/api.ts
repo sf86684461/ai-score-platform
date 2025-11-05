@@ -1,23 +1,26 @@
 import axios from 'axios';
 
 // API基础配置（容错：支持 ':5001/api' 或 '/api' 等写法）
-const RAW_API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL ?? 'http://localhost:5001/api';
+const RAW_API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL ?? '/api';
 function normalizeBaseUrl(raw: string): string {
-  if (!raw) return 'http://localhost:5001/api';
+  if (!raw) return '/api';
   // 已是绝对URL
   if (/^https?:\/\//i.test(raw)) return raw;
-  const { protocol, hostname } = window.location;
+  // 形如 '/api' -> 保持相对路径以走 Vite 代理
+  if (raw.startsWith('/')) return raw;
   // 形如 ':5001/api' -> 'http(s)://hostname:5001/api'
-  if (raw.startsWith(':')) return `${protocol}//${hostname}${raw}`;
-  // 形如 '/api' -> 同域
-  if (raw.startsWith('/')) return `${protocol}//${hostname}${raw}`;
-  // 其他相对写法 -> 默认 5001 端口
+  if (raw.startsWith(':')) {
+    const { protocol, hostname } = window.location;
+    return `${protocol}//${hostname}${raw}`;
+  }
+  // 其他相对写法 -> 默认拼接为本机 5001 端口
+  const { protocol, hostname } = window.location;
   return `${protocol}//${hostname}:5001/${raw.replace(/^\/+/, '')}`;
 }
-const API_BASE_URL = normalizeBaseUrl(RAW_API_BASE_URL);
+const API_BASE_URL = '/api';
 
 // 创建axios实例
-export const api = axios.create({
+export const api: any = axios.create({
   baseURL: API_BASE_URL,
   timeout: 10000,
   headers: {
@@ -27,9 +30,14 @@ export const api = axios.create({
 
 // 请求拦截器
 api.interceptors.request.use(
-  (config) => {
+  (config: any) => {
     // 添加认证token
-    const token = localStorage.getItem('token');
+    let token = localStorage.getItem('token');
+    // 清理无效token（undefined/null/空/分段不足）
+    if (!token || token === 'undefined' || token === 'null' || (token.split('.').length < 3)) {
+      try { localStorage.removeItem('token'); } catch {}
+      token = '';
+    }
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -40,11 +48,8 @@ api.interceptors.request.use(
       sessionStorage.getItem('tenantId') ||
       (config.headers as any)['X-Tenant-ID'] ||
       '';
-    if (tenantId) {
-      (config.headers as any)['X-Tenant-ID'] = tenantId;
-    } else {
-      delete (config.headers as any)['X-Tenant-ID'];
-    }
+    const resolvedTenant = tenantId || 'default';
+    (config.headers as any)['X-Tenant-ID'] = resolvedTenant;
     // Debug tenant header in dev if enabled
     try {
       const debugEnabled =
@@ -57,27 +62,24 @@ api.interceptors.request.use(
     } catch {}
     return config;
   },
-  (error) => {
+  (error: any) => {
     return Promise.reject(error);
   }
 );
 
 // 响应拦截器
 api.interceptors.response.use(
-  (response) => {
+  (response: any) => {
     return response.data;
   },
-  (error) => {
+  (error: any) => {
     // 处理认证错误与无效令牌
     const status = error.response?.status;
     const msg = error.response?.data?.error || '';
-    if (
-      status === 401 ||
-      status === 422 ||
-      (typeof msg === 'string' && /Invalid token|Subject must be a string/i.test(msg))
-    ) {
+    const msgStr = typeof msg === 'string' ? msg : '';
+    const isInvalidToken = /Missing Authorization Header|Invalid token|Not enough segments|Signature has expired/i.test(msgStr);
+    if (status === 401 && isInvalidToken) {
       localStorage.removeItem('token');
-      // 避免死循环：仅当不在登录页时跳转
       if (!window.location.pathname.startsWith('/login')) {
         window.location.href = '/login';
       }
@@ -218,6 +220,14 @@ export const examPaperApi = {
       responseType: 'blob' as any
     });
     return res; // blob
+  },
+
+  // 获取试卷题目列表（按题型分组）
+  getQuestionsByType: (token: string, paperId: string) => {
+    return api.get(`/exam-papers/${paperId}/questions-grouped`, {
+      headers: { Authorization: `Bearer ${token}` },
+      params: { include_answer: 'true' }
+    });
   }
 };
 

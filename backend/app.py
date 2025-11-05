@@ -135,6 +135,7 @@ def create_app(config_class=Config):
     from routes.learning_analytics import learning_analytics_bp
     from routes.advanced_analytics import advanced_analytics_bp
     from api.diagnosis_api import diagnosis_bp
+    from api.ai_assistant import assistant_bp
     app.register_blueprint(api_bp, url_prefix='/api')
 
     app.register_blueprint(settings_bp, url_prefix='/api')
@@ -145,6 +146,7 @@ def create_app(config_class=Config):
     app.register_blueprint(learning_analytics_bp)
     app.register_blueprint(advanced_analytics_bp)
     app.register_blueprint(diagnosis_bp, url_prefix='/api')
+    app.register_blueprint(assistant_bp)
     
     # 初始化向量数据库服务
     try:

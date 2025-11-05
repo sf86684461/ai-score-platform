@@ -50,7 +50,7 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [switchAccountModalVisible, setSwitchAccountModalVisible] = useState(false);
   const [switchAccountForm] = Form.useForm();
-  const { user, logout, login } = useAuthStore();
+  const { user, logout, login, isAuthenticated } = useAuthStore();
   const { config, actualMode, applyTheme } = useThemeStore();
   const { t, language } = useTranslation();
   const navigate = useNavigate();
@@ -59,10 +59,34 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
     token: { colorBgContainer },
   } = theme.useToken();
 
+  // 检查认证状态，如果未认证则重定向到登录页
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token && !isAuthenticated) {
+      navigate('/login');
+      return;
+    }
+  }, [isAuthenticated, navigate]);
+
   // 应用主题
   useEffect(() => {
     applyTheme();
   }, [config, actualMode, applyTheme]);
+
+  // 清理函数，防止组件卸载后访问DOM
+  useEffect(() => {
+    return () => {
+      // 清理可能的DOM引用
+      setSwitchAccountModalVisible(false);
+    };
+  }, []);
+
+  // 修复 Dropdown 组件可能导致的 DOM 访问问题
+  const [dropdownVisible, setDropdownVisible] = useState(false);
+  
+  const handleDropdownVisibleChange = (visible: boolean) => {
+    setDropdownVisible(visible);
+  };
 
   // 获取Ant Design语言包
   const getAntdLocale = () => {
@@ -301,6 +325,8 @@ const MainLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
                 menu={{ items: userMenuItems }}
                 placement="bottomRight"
                 arrow
+                open={dropdownVisible}
+                onOpenChange={handleDropdownVisibleChange}
               >
                 <Avatar
                   size="large"

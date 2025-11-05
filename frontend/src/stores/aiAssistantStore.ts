@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import api from '../services/api';
 
 export interface Message {
   id: string;
@@ -85,6 +86,9 @@ interface AIAssistantState {
   addMessage: (message: Message) => void;
   setInputValue: (value: string) => void;
   setLoading: (loading: boolean) => void;
+  
+  // 删除消息（带后端同步）
+  deleteMessage: (conversationId: string, messageId: string) => Promise<boolean>;
   
   // 会话管理操作
   setConversations: (conversations: ConversationItem[]) => void;
@@ -186,8 +190,7 @@ export const useAIAssistantStore = create<AIAssistantState>()(
       
       loadPptTemplates: async () => {
         try {
-          const response = await fetch('http://localhost:5001/api/ppt-templates/list');
-          const result = await response.json();
+          const result = await api.get('/ppt-templates/list');
           if (result.success) {
             set({ pptTemplates: result.data.templates || [] });
           } else {
@@ -229,42 +232,26 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return;
           }
           
-          const response = await fetch('http://localhost:5001/api/ai-assistant/conversations', {
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-          });
-          
-          if (response.ok) {
-            const result = await response.json();
-            if (result.success && result.data) {
-              const conversations = result.data.conversations.map((conv: any) => ({
-                id: conv.id.toString(),
-                title: conv.title,
-                lastMessage: conv.last_message || '',
-                timestamp: new Date(conv.updated_at),
-                starred: conv.starred,
-                archived: conv.archived,
-                messageCount: conv.message_count || 0,
-              }));
-              set((state) => {
-                // 合并并按 id 去重，优先使用后端返回的数据
-                const map = new Map<string, ConversationItem>();
-                // 先保留现有，后覆盖为后端数据
-                state.conversations.forEach(c => map.set(c.id, c));
-                conversations.forEach(c => map.set(c.id, c));
-                // 按更新时间倒序（兼容字符串/Date）
-                const toTime = (t: any) => (t instanceof Date ? t.getTime() : new Date(t as any).getTime() || 0);
-                const merged = Array.from(map.values()).sort((a, b) => toTime(b.timestamp) - toTime(a.timestamp));
-                const exists = merged.some(c => c.id === state.currentConversationId);
-                return { 
-                  conversations: merged,
-                  currentConversationId: exists ? state.currentConversationId : (merged.length > 0 ? merged[0].id : null)
-                };
-              });
-            }
+          const result = await api.get('/ai-assistant/conversations');
+          if (result.success && result.data) {
+            const conversations = result.data.conversations.map((conv: any) => ({
+              id: conv.id.toString(),
+              title: conv.title,
+              lastMessage: conv.last_message || '',
+              timestamp: new Date(conv.updated_at),
+              starred: conv.starred,
+              archived: conv.archived,
+              messageCount: conv.message_count || 0,
+            }));
+            set((_state) => {
+              // 仅使用后端返回的权威列表，避免本地残留的失效会话导致 404
+              const toTime = (t: any) => (t instanceof Date ? t.getTime() : new Date(t as any).getTime() || 0);
+              const ordered = [...conversations].sort((a, b) => toTime(b.timestamp) - toTime(a.timestamp));
+              return {
+                conversations: ordered,
+                currentConversationId: ordered.length > 0 ? ordered[0].id : null
+              };
+            });
           }
         } catch (error) {
           console.error('加载会话列表失败:', error);
@@ -281,18 +268,7 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return null;
           }
           
-          const response = await fetch('http://localhost:5001/api/ai-assistant/conversations', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-            body: JSON.stringify({ title }),
-          });
-          
-          if (response.ok) {
-            const result = await response.json();
+          const result = await api.post('/ai-assistant/conversations', { title });
             if (result.success && result.data) {
               const newConversation: ConversationItem = {
                 id: result.data.id.toString(),
@@ -311,7 +287,6 @@ export const useAIAssistantStore = create<AIAssistantState>()(
               
               return newConversation.id;
             }
-          }
         } catch (error) {
           console.error('创建会话失败:', error);
         }
@@ -326,17 +301,9 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}`, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-            body: JSON.stringify(updates),
-          });
+          const result = await api.put(`/ai-assistant/conversations/${id}`, updates);
           
-          if (response.ok) {
+          if (result && (result.success !== false)) {
             set((state) => ({
               conversations: state.conversations.map((conv) =>
                 conv.id === id ? { ...conv, ...updates } : conv
@@ -358,21 +325,15 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}`, {
-            method: 'DELETE',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-          });
+          const result = await api.delete(`/ai-assistant/conversations/${id}`);
           
-          if (response.ok) {
+          if (result && (result.success !== false)) {
             set((state) => ({
               conversations: state.conversations.filter((conv) => conv.id !== id),
               currentConversationId: state.currentConversationId === id ? null : state.currentConversationId,
             }));
             return true;
-          } else if (response.status === 404) {
+          } else if ((result as any)?.status === 404) {
             // 后端不存在该会话，视为已删除，前端本地移除
             set((state) => ({
               conversations: state.conversations.filter((conv) => conv.id !== id),
@@ -394,17 +355,7 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return false;
           }
           
-          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/${id}/star`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-          });
-          
-          if (response.ok) {
-            const result = await response.json();
+          const result = await api.post(`/ai-assistant/conversations/${id}/star`);
             if (result.success && result.data) {
               const starred = result.data.starred;
               set((state) => ({
@@ -414,7 +365,6 @@ export const useAIAssistantStore = create<AIAssistantState>()(
               }));
               return true;
             }
-          }
         } catch (error) {
           console.error('切换收藏状态失败:', error);
         }
@@ -429,16 +379,7 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return [];
           }
           
-          const response = await fetch(`http://localhost:5001/api/ai-assistant/conversations/search?keyword=${encodeURIComponent(keyword)}`, {
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': localStorage.getItem('tenantId') || ''
-            },
-          });
-          
-          if (response.ok) {
-            const result = await response.json();
+          const result = await api.get(`/ai-assistant/conversations/search`, { params: { keyword } });
             if (result.success && result.data) {
               return result.data.conversations.map((conv: any) => ({
                 id: conv.id.toString(),
@@ -450,7 +391,6 @@ export const useAIAssistantStore = create<AIAssistantState>()(
                 messageCount: conv.message_count || 0,
               }));
             }
-          }
         } catch (error) {
           console.error('搜索会话失败:', error);
         }
@@ -495,15 +435,9 @@ export const useAIAssistantStore = create<AIAssistantState>()(
             return true;
           }
           
-          const res = await fetch(`/api/ai-assistant/conversations/${conversationId}/messages/${messageId}`, {
-            method: 'DELETE',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'X-Tenant-ID': tenantId
-            }
-          });
+          const result = await api.delete(`/ai-assistant/conversations/${conversationId}/messages/${messageId}`);
           
-          if (!res.ok) {
+          if (!result || result.success === false) {
             // 回滚
             set({ messages: prev });
             return false;

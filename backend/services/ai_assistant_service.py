@@ -174,16 +174,51 @@ class AIAssistantService:
                             try:
                                 if ext == ".pdf":
                                     try:
-                                        from PyPDF2 import PdfReader  # 动态导入
-                                        with open(file_path, "rb") as f:
-                                            reader = PdfReader(f)
-                                            texts = []
-                                            for page in reader.pages[:3]:
+                                        # 使用 PyMuPDF 提取全文 + OCR 兜底，适配扫描/复杂版式
+                                        import pymupdf as fitz  # type: ignore
+                                        texts: List[str] = []
+                                        max_chars = 12000  # 注入模型的最大字符数，避免超长
+                                        with fitz.open(file_path) as doc:
+                                            for pno in range(len(doc)):
                                                 try:
-                                                    texts.append(page.extract_text() or "")
+                                                    page = doc.load_page(pno)
+                                                    # 文本层
+                                                    page_text = page.get_text() or ""
+                                                    # 如页面包含图片，渲染后做OCR补充
+                                                    ocr_extra = ""
+                                                    try:
+                                                        if page.get_images(full=True):
+                                                            mat = fitz.Matrix(2, 2)
+                                                            pix = page.get_pixmap(matrix=mat)
+                                                            import tempfile, os as _os
+                                                            from PIL import Image as _PILImage  # type: ignore
+                                                            import pytesseract as _tess  # type: ignore
+                                                            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmpf:
+                                                                tmp_path = tmpf.name
+                                                                pix.save(tmp_path)
+                                                            try:
+                                                                with _PILImage.open(tmp_path) as _im:
+                                                                    ocr_extra = _tess.image_to_string(_im, lang='chi_sim+eng') or ""
+                                                            except Exception:
+                                                                ocr_extra = ""
+                                                            finally:
+                                                                try:
+                                                                    _os.remove(tmp_path)
+                                                                except Exception:
+                                                                    pass
+                                                    except Exception:
+                                                        ocr_extra = ""
+                                                    combined = (page_text or "")
+                                                    if (ocr_extra or "").strip():
+                                                        combined += "\n\n[OCR]\n" + ocr_extra
+                                                    if combined.strip():
+                                                        texts.append(combined)
+                                                    # 长度裁剪，避免无界增长
+                                                    if sum(len(t) for t in texts) >= max_chars:
+                                                        break
                                                 except Exception:
-                                                    texts.append("")
-                                            extracted = "\n".join(texts)
+                                                    continue
+                                        extracted = "\n\n".join(texts)[:max_chars] if texts else "[未能从PDF提取有效文本]"
                                     except Exception as e:
                                         extracted = f"[无法解析PDF: {e}]"
                                 elif ext == ".docx":

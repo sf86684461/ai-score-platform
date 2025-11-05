@@ -16,6 +16,7 @@ import {
   EyeOutlined,
   DownloadOutlined
 } from '@ant-design/icons';
+import api from '../../services/api';
 
 const { Title, Text } = Typography;
 
@@ -49,14 +50,7 @@ const PPTTemplateSelector: React.FC<PPTTemplateSelectorProps> = ({
   const fetchTemplates = async () => {
     setLoading(true);
     try {
-      const response = await fetch('http://localhost:5001/api/ppt-template/list', {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        }
-      });
-
-      const result = await response.json();
+      const result = await api.get('/ppt-template/list');
       if (result.success) {
         setTemplates(result.data || []);
       } else {
@@ -110,10 +104,10 @@ const PPTTemplateSelector: React.FC<PPTTemplateSelectorProps> = ({
     <Modal
       title="选择PPT模板"
       open={visible}
-      destroyOnHidden
+      destroyOnClose
       onCancel={onClose}
       width={800}
-      footer=[
+      footer={[
         <Button key="cancel" onClick={onClose}>
           取消
         </Button>,

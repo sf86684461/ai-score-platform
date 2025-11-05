@@ -22,6 +22,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import './DocumentManager.css';
+import api from '../../services/api';
 
 // 辅助函数
 const formatFileSize = (bytes: number): string => {
@@ -128,8 +129,7 @@ const DocumentManager: React.FC = () => {
         params.append('search', searchQuery);
       }
 
-      const response = await fetch(`/api/document/list?${params}`);
-      const result = await response.json();
+      const result = await api.get(`/document/list?${params}`);
       
       if (result.success) {
         setDocuments(result.data.documents);
@@ -147,8 +147,7 @@ const DocumentManager: React.FC = () => {
   // 获取分类列表
   const fetchCategories = async () => {
     try {
-      const response = await fetch('/api/document/categories');
-      const result = await response.json();
+      const result = await api.get('/document/categories');
       
       if (result.success) {
         setCategories(result.data);
@@ -161,8 +160,7 @@ const DocumentManager: React.FC = () => {
   // 获取统计信息
   const fetchStats = async () => {
     try {
-      const response = await fetch('/api/document/stats');
-      const result = await response.json();
+      const result = await api.get('/document/stats');
       
       if (result.success) {
         setStats(result.data);
@@ -185,12 +183,7 @@ const DocumentManager: React.FC = () => {
       if (categoryId) formData.append('category_id', categoryId);
       if (tags && tags.length > 0) formData.append('tags', tags.join(','));
 
-      const response = await fetch('/api/document/upload', {
-        method: 'POST',
-        body: formData
-      });
-      
-      const result = await response.json();
+      const result = await api.post('/document/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
       
       if (result.success) {
         setShowUploadModal(false);
@@ -212,11 +205,7 @@ const DocumentManager: React.FC = () => {
     if (!confirm('确定要删除这个文档吗？')) return;
     
     try {
-      const response = await fetch(`/api/document/${documentId}`, {
-        method: 'DELETE'
-      });
-      
-      const result = await response.json();
+      const result = await api.delete(`/document/${documentId}`);
       
       if (result.success) {
         fetchDocuments();
@@ -233,10 +222,7 @@ const DocumentManager: React.FC = () => {
   // 下载文档
   const handleDownload = async (documentId: string, filename: string) => {
     try {
-      const response = await fetch(`/api/document/${documentId}/download`);
-      
-      if (response.ok) {
-        const blob = await response.blob();
+      const blob = await api.get(`/document/${documentId}/download`, { responseType: 'blob' as any });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -245,9 +231,7 @@ const DocumentManager: React.FC = () => {
         a.click();
         window.URL.revokeObjectURL(url);
         document.body.removeChild(a);
-      } else {
-        alert('下载失败');
-      }
+      
     } catch (error) {
       console.error('下载失败:', error);
       alert('下载失败');
@@ -257,8 +241,7 @@ const DocumentManager: React.FC = () => {
   // 查看文档详情
   const handleViewDocument = async (documentId: string) => {
     try {
-      const response = await fetch(`/api/document/${documentId}`);
-      const result = await response.json();
+      const result = await api.get(`/document/${documentId}`);
       
       if (result.success) {
         setSelectedDocument(result.data);
@@ -275,15 +258,7 @@ const DocumentManager: React.FC = () => {
   // 创建分类
   const handleCreateCategory = async (name: string, description?: string) => {
     try {
-      const response = await fetch('/api/document/categories', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ name, description })
-      });
-      
-      const result = await response.json();
+      const result = await api.post('/document/categories', { name, description });
       
       if (result.success) {
         setShowCategoryModal(false);

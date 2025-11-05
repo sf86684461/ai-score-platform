@@ -33,6 +33,7 @@ logger = get_logger(__name__)
 document_bp = Blueprint('document', __name__, url_prefix='/api/document')
 
 @document_bp.route('/upload', methods=['POST'])
+@jwt_required()
 def upload_document():
     """
     上传文档文件
@@ -66,9 +67,9 @@ def upload_document():
         tags_str = request.form.get('tags', '')
         tags = [tag.strip() for tag in tags_str.split(',') if tag.strip()] if tags_str else None
         
-        # 暂时使用固定的用户ID和租户ID
-        user_id = "1"
-        tenant_id = "default"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
+        tenant_id = current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else 'default'
         
         # 创建文档
         document_service = get_document_service()
@@ -99,6 +100,7 @@ def upload_document():
         return error_response("文档上传失败", 500)
 
 @document_bp.route('/list', methods=['GET'])
+@jwt_required()
 def list_documents():
     """
     获取文档列表
@@ -116,9 +118,9 @@ def list_documents():
         page = int(request.args.get('page', 1))
         per_page = int(request.args.get('per_page', 20))
         
-        # 暂时使用固定的用户ID和租户ID
-        user_id = "1"
-        tenant_id = "default"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
+        tenant_id = current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else 'default'
         
         # 获取文档列表
         document_service = get_document_service()
@@ -140,6 +142,7 @@ def list_documents():
         return error_response("获取文档列表失败", 500)
 
 @document_bp.route('/<document_id>', methods=['GET'])
+@jwt_required()
 def get_document(document_id: str):
     """
     获取文档详情
@@ -148,8 +151,8 @@ def get_document(document_id: str):
     - document_id: 文档ID
     """
     try:
-        # 暂时使用固定的用户ID
-        user_id = "1"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
         
         document = Document.query.filter_by(id=document_id, user_id=user_id).first()
         if not document:
@@ -187,13 +190,41 @@ def download_document(document_id: str):
         if not document:
             return error_response("文档不存在", 404)
         
-        if not os.path.exists(document.file_path):
+        file_path = document.file_path
+        try:
+            # 如果存的是相对路径，尝试解析为绝对路径
+            if not os.path.isabs(file_path):
+                base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+                candidate = os.path.abspath(os.path.join(base_dir, file_path.lstrip('/')))
+                if os.path.exists(candidate):
+                    file_path = candidate
+            # 常见存储位置兜底
+            if not os.path.exists(file_path):
+                base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+                ppt_dir = os.path.join(base_dir, 'uploads', 'ppt')
+                doc_dir = os.path.join(base_dir, 'uploads', 'documents')
+                for d in (ppt_dir, doc_dir):
+                    cand = os.path.join(d, document.filename)
+                    if os.path.exists(cand):
+                        file_path = cand
+                        break
+        except Exception as resolve_err:
+            logger.warning(f"下载路径解析异常: {resolve_err}")
+        
+        if not os.path.exists(file_path):
+            logger.error(f"文件不存在，document_id={document_id}, stored_path={document.file_path}")
             return error_response("文件不存在", 404)
         
+        # 根据文件类型设置合适的 mimetype
+        mimetype = None
+        if document.file_type and document.file_type.lower() == 'pptx':
+            mimetype = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+        
         return send_file(
-            document.file_path,
+            file_path,
             as_attachment=True,
-            download_name=document.filename
+            download_name=document.filename,
+            mimetype=mimetype
         )
         
     except Exception as e:
@@ -201,6 +232,7 @@ def download_document(document_id: str):
         return error_response("文档下载失败", 500)
 
 @document_bp.route('/<document_id>/preview', methods=['GET'])
+@jwt_required()
 def preview_document(document_id: str):
     """
     预览PDF文档
@@ -209,8 +241,8 @@ def preview_document(document_id: str):
     - document_id: 文档ID
     """
     try:
-        # 暂时使用固定的用户ID
-        user_id = "1"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
         
         document = Document.query.filter_by(id=document_id, user_id=user_id).first()
         if not document:
@@ -247,6 +279,7 @@ def preview_document(document_id: str):
         return error_response("文档预览失败", 500)
 
 @document_bp.route('/<document_id>', methods=['PUT'])
+@jwt_required()
 def update_document(document_id: str):
     """
     更新文档信息
@@ -265,8 +298,8 @@ def update_document(document_id: str):
         if not data:
             return error_response("缺少请求数据", 400)
         
-        # 暂时使用固定的用户ID
-        user_id = "1"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
         
         document = Document.query.filter_by(id=document_id, user_id=user_id).first()
         if not document:
@@ -292,6 +325,7 @@ def update_document(document_id: str):
         return error_response("文档更新失败", 500)
 
 @document_bp.route('/<document_id>', methods=['DELETE'])
+@jwt_required()
 def delete_document(document_id: str):
     """
     删除文档
@@ -300,8 +334,9 @@ def delete_document(document_id: str):
     - document_id: 文档ID
     """
     try:
-        # 暂时使用固定的用户ID
-        user_id = "1"
+        # 使用登录用户ID
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
         
         document_service = get_document_service()
         success = document_service.delete_document(document_id, user_id)
@@ -316,6 +351,7 @@ def delete_document(document_id: str):
         return error_response("文档删除失败", 500)
 
 @document_bp.route('/<document_id>/parse-status', methods=['GET'])
+@jwt_required()
 def get_parse_status(document_id: str):
     """
     获取文档解析状态
@@ -324,8 +360,8 @@ def get_parse_status(document_id: str):
     - document_id: 文档ID
     """
     try:
-        # 暂时使用固定的用户ID
-        user_id = "1"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
         
         document = Document.query.filter_by(id=document_id, user_id=user_id).first()
         if not document:
@@ -399,14 +435,15 @@ def create_category():
         return error_response("分类创建失败", 500)
 
 @document_bp.route('/stats', methods=['GET'])
+@jwt_required()
 def get_document_stats():
     """
     获取文档统计信息
     """
     try:
-        # 暂时使用固定的用户ID和租户ID
-        user_id = "1"
-        tenant_id = "default"
+        current_user_identity = get_jwt_identity()
+        user_id = current_user_identity.get('user_id') if isinstance(current_user_identity, dict) else str(current_user_identity)
+        tenant_id = current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else 'default'
         
         # 统计文档数量
         total_documents = Document.query.filter_by(user_id=user_id, tenant_id=tenant_id).count()

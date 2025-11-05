@@ -33,7 +33,15 @@ import json as _json
 
 
 def _load_ocr_settings() -> Dict[str, Any]:
-    """从 instance/ocr_settings.json 加载OCR设置；失败返回空字典"""
+    """从 instance/ocr_settings.json 加载OCR设置；失败返回默认配置"""
+    default_settings = {
+        "provider": "baidu",
+        "use_pdf_direct": True,
+        "baidu_api_key": "",
+        "baidu_secret_key": "",
+        "baidu_api_url": "",
+        "enabled": True
+    }
     try:
         inst_dir = getattr(current_app, "instance_path", None) or "instance"
         path = os.path.join(inst_dir, "ocr_settings.json")
@@ -43,10 +51,12 @@ def _load_ocr_settings() -> Dict[str, Any]:
         if path and os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 data = _json.load(f) or {}
-                return data
+                # 合并默认配置，确保所有必要字段存在
+                return {**default_settings, **data}
+        logger.warning(f"OCR设置文件不存在: {path}，使用默认配置")
     except Exception as e:
-        logger.warning(f"加载OCR设置失败: {e}")
-    return {}
+        logger.warning(f"加载OCR设置失败: {e}，使用默认配置")
+    return default_settings
 
 class AIParser:
     """AI解析器类"""
@@ -95,21 +105,44 @@ class AIParser:
                 ocr_cfg = _load_ocr_settings()
                 engine = (ocr_cfg.get("engine") or ocr_cfg.get("provider") or "").lower()
                 enabled = bool(ocr_cfg.get("enabled", True))
+                
+                # 提取配置参数
+                api_key = ocr_cfg.get("api_key") or ocr_cfg.get("baidu_api_key")
+                secret_key = ocr_cfg.get("secret_key") or ocr_cfg.get("baidu_secret_key")
+                api_url = ocr_cfg.get("baidu_api_url", "").strip()
+                use_pdf_direct = bool(ocr_cfg.get("use_pdf_direct", True))
+                
                 if enabled and engine in ("baidu", "baidu_paper_seg", "baidu_education_paper_seg"):
-                    api_key = ocr_cfg.get("api_key") or ocr_cfg.get("baidu_api_key")
-                    secret_key = ocr_cfg.get("secret_key") or ocr_cfg.get("baidu_secret_key")
                     if not api_key or not secret_key:
                         logger.warning("BaiduPaperSeg 未配置（缺少 api_key/secret_key），跳过百度切题，转向AI解析")
                     else:
-                        provider = BaiduPaperSegProvider(api_key, secret_key)
+                        # 使用前端配置的参数创建提供商
+                        logger.info(f"使用百度OCR配置: API Key={api_key[:8]}***, URL={api_url or '默认教育切题接口'}, use_pdf_direct={use_pdf_direct}")
+                        provider = BaiduPaperSegProvider(
+                            api_key=api_key,
+                            secret_key=secret_key,
+                            api_url=api_url or None,
+                            use_pdf_direct=use_pdf_direct
+                        )
                         mime = f"application/{(exam_paper.file_type or 'pdf').lower()}"
                         try:
                             ocr_res = provider.extract_questions(exam_paper.file_path, mime=mime)
+                            try:
+                                logger.info(f"Baidu OCR raw keys={list((ocr_res.raw or {}).keys())} count={len(ocr_res.questions) if hasattr(ocr_res, 'questions') else 'NA'}")
+                                # 记录前3题的原始数据
+                                for idx, q in enumerate(ocr_res.questions[:3]):
+                                    logger.info(f"[Baidu Debug] 题目{idx+1}: index={q.index}, qtype={q.qtype}, stem长度={len(q.stem or '')}, options数量={len(q.options or [])}, answer长度={len(q.answer or '')}")
+                            except Exception:
+                                pass
                             ocr_qs: List[Dict[str, Any]] = []
                             for q in ocr_res.questions:
+                                # 使用百度OCR转换后的中文题型
+                                qtype_display = q.qtype or "解答题"
+                                
                                 ocr_qs.append({
+                                    "number": q.index or 0,
                                     "content": q.stem or "",
-                                    "type": q.qtype or "解答题",
+                                    "type": qtype_display,  # 使用中文题型（选择题、填空题、解答题）
                                     "options": q.options or [],
                                     "correct_answer": q.answer or "",
                                     "analysis": q.solution or "",
@@ -118,10 +151,10 @@ class AIParser:
                                     "knowledge_points": [],
                                     "tags": []
                                 })
+                            logger.info(f"[Baidu OCR] 原始提取 {len(ocr_qs)} 道题目，前3题内容长度: {[len(q.get('content','')) for q in ocr_qs[:3]]}")
                             if ocr_qs:
-                                # 百度为主：不再进入 AI/规则新增题目，先做去重合并再保存
-                                processed = self._postprocess_questions(ocr_qs, prefer_ocr=True)
-                                questions = self._save_questions_to_db(processed, exam_paper)
+                                # 百度OCR已实现分页解析，严格使用原始结果，不做去重和过滤
+                                questions = self._save_questions_to_db(ocr_qs, exam_paper)
                                 exam_paper.parse_status = 'completed' if len(questions) > 0 else 'failed'
                                 exam_paper.question_count = len(questions)
                                 db.session.commit()
@@ -682,10 +715,12 @@ class AIParser:
                 logger.error(f"兜底选择知识点失败: {str(e)}")
                 return None
 
+        logger.info(f"[_save_questions_to_db] 开始保存 {len(questions_data)} 道题目，学科ID={exam_paper.subject_id}")
         for i, q_data in enumerate(questions_data):
             try:
                 content = (q_data.get('content') or '').strip()
                 if not content:
+                    logger.debug(f"题目{i+1}: 内容为空，跳过")
                     continue
 
                 # 生成标题：取首行或前50字符
@@ -695,14 +730,16 @@ class AIParser:
                 # 题型
                 qtype = _get_or_create_qtype(exam_paper.tenant_id, q_data.get('type', '解答题'))
                 if not qtype:
-                    logger.warning("题型不可用，跳过该题")
+                    logger.warning(f"题目{i+1}: 题型不可用（type={q_data.get('type')}），跳过该题")
                     continue
 
                 # 知识点
                 kp = _pick_knowledge_point(exam_paper.subject_id, q_data.get('knowledge_points', []))
                 if not kp:
-                    logger.warning("未找到可用知识点，跳过该题（请先初始化学科大纲/知识点）")
+                    logger.warning(f"题目{i+1}: 未找到可用知识点（subject_id={exam_paper.subject_id}），跳过该题（请先初始化学科大纲/知识点）")
                     continue
+                
+                logger.debug(f"题目{i+1}: 题型={qtype.name}, 知识点={kp.name}")
 
                 # 构建题目
                 question = Question(
@@ -710,6 +747,7 @@ class AIParser:
                     exam_paper_id=exam_paper.id,
                     knowledge_point_id=str(kp.id),
                     question_type_id=str(qtype.id),
+                    question_number=q_data.get('number', i + 1),  # 优先使用OCR返回的序号
                     title=title,
                     content=content,
                     options=q_data.get('options', []),
@@ -729,12 +767,13 @@ class AIParser:
                 questions.append(question)
 
             except Exception as e:
-                logger.error(f"保存题目失败: {str(e)}")
+                logger.error(f"保存题目{i+1}失败: {str(e)}")
                 db.session.rollback()
                 # 尝试继续下一题
                 continue
 
         db.session.commit()
+        logger.info(f"[_save_questions_to_db] 成功保存 {len(questions)} 道题目")
         return questions
     
     def parse_pending_papers(self, limit: int = 50) -> Dict[str, Any]:

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import api from '../../services/api';
 import {
   Modal,
   Input,
@@ -130,24 +131,15 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
     setLoading(true);
 
     try {
-      const response = await fetch('http://localhost:5001/api/ai-assistant/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
-        },
-        body: JSON.stringify({
-          message: inputValue,
-          context: messages.slice(-5).map(msg => ({
-            type: msg.type,
-            content: msg.content,
-            timestamp: msg.timestamp.toISOString()
-          })),
-          template_id: selectedTemplateId
-        })
+      const result = await api.post('/ai-assistant/chat', {
+        message: inputValue,
+        context: messages.slice(-5).map(msg => ({
+          type: msg.type,
+          content: msg.content,
+          timestamp: msg.timestamp.toISOString()
+        })),
+        template_id: selectedTemplateId
       });
-
-      const result = await response.json();
 
       if (result.success) {
         const assistantMessage: Message = {
@@ -203,19 +195,10 @@ const AIAssistant: React.FC<AIAssistantProps> = ({ visible, onClose }) => {
     setLoading(true);
 
     try {
-      const response = await fetch('http://localhost:5001/api/ai-assistant/generate-ppt', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
-        },
-        body: JSON.stringify({
-          content: inputValue,
-          template_id: selectedTemplateId
-        })
+      const result = await api.post('/ai-assistant/generate-ppt', {
+        content: inputValue,
+        template_id: selectedTemplateId
       });
-
-      const result = await response.json();
 
       if (result.success) {
         const assistantMessage: Message = {

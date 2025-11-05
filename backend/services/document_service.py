@@ -885,7 +885,17 @@ class DocumentService:
             if os.path.exists(document.file_path):
                 os.remove(document.file_path)
             
-            # 删除数据库记录（级联删除相关记录）
+            # 先删除依赖记录，避免外键/非空约束报错
+            try:
+                deleted_analyses = DocumentAnalysis.query.filter_by(document_id=document.id).delete(synchronize_session=False)
+                deleted_pages = DocumentPage.query.filter_by(document_id=document.id).delete(synchronize_session=False)
+                from models.document import DocumentAnnotation
+                deleted_annotations = DocumentAnnotation.query.filter_by(document_id=document.id).delete(synchronize_session=False)
+                logger.info(f"删除依赖记录: analyses={deleted_analyses}, pages={deleted_pages}, annotations={deleted_annotations}")
+            except Exception as dep_err:
+                logger.warning(f"删除依赖记录失败: {dep_err}")
+            
+            # 删除数据库记录
             db.session.delete(document)
             db.session.commit()
             

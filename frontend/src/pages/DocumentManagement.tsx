@@ -22,6 +22,7 @@ import {
   Descriptions
 } from 'antd';
 import './DocumentManagement.css';
+import api from '../services/api';
 import {
   PlusOutlined,
   UploadOutlined,
@@ -112,6 +113,7 @@ const DocumentManagement: React.FC = () => {
   const [activeDocumentTab, setActiveDocumentTab] = useState('info');
   const [form] = Form.useForm();
   const [categoryForm] = Form.useForm();
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   // 格式化文件大小
   const formatFileSize = (bytes: number): string => {
@@ -154,8 +156,7 @@ const DocumentManagement: React.FC = () => {
   const fetchDocuments = async () => {
     setLoading(true);
     try {
-      const response = await fetch('/api/document/list');
-      const result = await response.json();
+      const result = await api.get('/document/list');
       
       if (result.success) {
         setDocuments(result.data.documents || []);
@@ -173,8 +174,7 @@ const DocumentManagement: React.FC = () => {
   // 获取分类列表
   const fetchCategories = async () => {
     try {
-      const response = await fetch('/api/document/categories');
-      const result = await response.json();
+      const result = await api.get('/document/categories');
       
       if (result.success) {
         setCategories(result.data || []);
@@ -187,8 +187,7 @@ const DocumentManagement: React.FC = () => {
   // 获取统计信息
   const fetchStats = async () => {
     try {
-      const response = await fetch('/api/document/stats');
-      const result = await response.json();
+      const result = await api.get('/document/stats');
       
       if (result.success) {
         setStats(result.data);
@@ -222,12 +221,9 @@ const DocumentManagement: React.FC = () => {
       if (values.category_id) formData.append('category_id', values.category_id);
       if (values.tags) formData.append('tags', values.tags.join(','));
 
-      const response = await fetch('/api/document/upload', {
-        method: 'POST',
-        body: formData
+      const result = await api.post('/document/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-      
-      const result = await response.json();
       
       if (result.success) {
         message.success('文档上传成功');
@@ -253,11 +249,7 @@ const DocumentManagement: React.FC = () => {
       cancelText: '取消',
       onOk: async () => {
         try {
-          const response = await fetch(`/api/document/${documentId}`, {
-            method: 'DELETE'
-          });
-          
-          const result = await response.json();
+          const result = await api.delete(`/document/${documentId}`);
           
           if (result.success) {
             message.success('删除成功');
@@ -274,24 +266,18 @@ const DocumentManagement: React.FC = () => {
     });
   };
 
-  // 下载文档
+  // 下载文档（走 axios，自动携带鉴权与租户，代理到 5001）
   const handleDownload = async (documentId: string, filename: string) => {
     try {
-      const response = await fetch(`/api/document/${documentId}/download`);
-      
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        window.URL.revokeObjectURL(url);
-        document.body.removeChild(a);
-      } else {
-        message.error('下载失败');
-      }
+      const blob: Blob = await api.get(`/document/${documentId}/download`, { responseType: 'blob' as any });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
     } catch (error) {
       console.error('下载失败:', error);
       message.error('下载失败');
@@ -301,8 +287,7 @@ const DocumentManagement: React.FC = () => {
   // 查看文档详情
   const handleViewDocument = async (documentId: string) => {
     try {
-      const response = await fetch(`/api/document/${documentId}`);
-      const result = await response.json();
+      const result = await api.get(`/document/${documentId}`);
       
       if (result.success) {
         setSelectedDocument(result.data);
@@ -310,6 +295,16 @@ const DocumentManagement: React.FC = () => {
         setZoomLevel(100);
         setRotation(0);
         setDrawerVisible(true);
+        // 预览文件需要鉴权，先拉取blob并生成URL
+        try {
+          const blobRes: any = await api.get(`/document/${documentId}/preview`, { responseType: 'blob' as any });
+          const blob = blobRes as Blob;
+          const url = URL.createObjectURL(blob);
+          setPreviewUrl(url);
+        } catch (e) {
+          console.warn('预览加载失败，将尝试直接iframe:', e);
+          setPreviewUrl(null);
+        }
       } else {
         message.error('获取文档详情失败: ' + result.message);
       }
@@ -354,20 +349,16 @@ const DocumentManagement: React.FC = () => {
     setZoomLevel(100);
     setRotation(0);
     setSelectedDocument(null);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+    }
   };
 
   // 创建分类
   const handleCreateCategory = async (values: any) => {
     try {
-      const response = await fetch('/api/document/categories', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(values)
-      });
-      
-      const result = await response.json();
+      const result = await api.post('/document/categories', values);
       
       if (result.success) {
         message.success('分类创建成功');
@@ -920,7 +911,7 @@ const DocumentManagement: React.FC = () => {
                                     padding: '20px'
                                   }}>
                                     <iframe
-                                      src={`/api/document/${selectedDocument.id}/preview`}
+                                      src={previewUrl || `/api/document/${selectedDocument.id}/preview`}
                                       style={{
                                         width: '100%',
                                         height: '100%',

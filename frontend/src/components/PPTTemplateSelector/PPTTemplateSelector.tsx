@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import { useAuthStore } from '../../stores/authStore';
 import { useAIAssistantStore, type PPTTemplate } from '../../stores/aiAssistantStore';
+import api from '../../services/api';
 import './PPTTemplateSelector.css';
 
 const { Title, Text } = Typography;
@@ -91,15 +92,9 @@ const PPTTemplateSelector: React.FC<PPTTemplateSelectorProps> = ({
       formData.append('description', description || '');
       formData.append('file', file[0].originFileObj);
 
-      const response = await fetch('http://localhost:5001/api/ppt-templates/upload', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-        body: formData,
+      const result = await api.post('/ppt-templates/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-
-      const result = await response.json();
       if (result.success) {
         message.success('模板上传成功');
         // 将新模板添加到store中

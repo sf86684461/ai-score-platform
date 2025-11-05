@@ -21,10 +21,10 @@ interface AuthActions {
 
 export const useAuthStore = create<AuthState & AuthActions>()(persist(
   (set, get) => ({
-    // 状态
+    // 状态 - 初始化时检查localStorage中的token
     user: null,
-    token: null,
-    isAuthenticated: false,
+    token: typeof window !== 'undefined' ? localStorage.getItem('token') : null,
+    isAuthenticated: typeof window !== 'undefined' ? !!localStorage.getItem('token') : false,
     isLoading: false,
     error: null,
 
@@ -38,7 +38,14 @@ export const useAuthStore = create<AuthState & AuthActions>()(persist(
           password: credentials.password
         };
         const response = await api.post('/auth/login', loginData);
-        const { access_token, user } = (response as any).data;
+        // 兼容统一响应格式 { success, code, message, data }
+        const payload = (response && (response as any).data) ? (response as any).data : response;
+        const access_token = payload?.access_token;
+        const user = payload?.user;
+        
+        if (!access_token) {
+          throw new Error('登录响应缺少 access_token');
+        }
         
         // 保存token到localStorage
         localStorage.setItem('token', access_token);
@@ -64,9 +71,14 @@ export const useAuthStore = create<AuthState & AuthActions>()(persist(
       set({ isLoading: true, error: null });
       try {
         const response = await api.post('/auth/register', userData);
-        const { access_token, user } = (response as any).data;
+        const payload = (response && (response as any).data) ? (response as any).data : response;
+        const access_token = payload?.access_token;
+        const user = payload?.user;
         
-        // 保存token到localStorage
+        if (!access_token) {
+          throw new Error('注册响应缺少 access_token');
+        }
+        
         localStorage.setItem('token', access_token);
         
         set({

@@ -449,7 +449,8 @@ const [statsLoading, setStatsLoading] = useState(false);
         qs = qs.map((q, idx) => ({ ...q, id: q.id ?? (Date.now() + idx), subject_id: subjectId }));
       } else if (source === 'bank') {
         // 从已解析试卷题库拉题
-        const papersRes: any = await examPaperApi.getExamPapers();
+        const token = localStorage.getItem('token') || '';
+        const papersRes: any = await examPaperApi.getExamPapers(token);
         const rawPapers = papersRes?.data ?? papersRes ?? [];
         let papers: any[] = [];
         if (Array.isArray(rawPapers)) {
@@ -477,7 +478,7 @@ const [statsLoading, setStatsLoading] = useState(false);
           qs = buildLocalQuestions(subjectName, count) as unknown as Question[];
           qs = qs.map((q, idx) => ({ ...q, id: q.id ?? (Date.now() + idx), subject_id: subjectId }));
         }
-        const qsRes: any = await examPaperApi.getPaperQuestions(paperId);
+        const qsRes: any = await examPaperApi.getPaperQuestions(token, paperId);
         const rawQs = qsRes?.data ?? qsRes ?? [];
         const list = Array.isArray(rawQs) ? rawQs : (Array.isArray(rawQs?.questions) ? rawQs.questions : []);
         qs = list.slice(0, count).map((q: any, idx: number) => {

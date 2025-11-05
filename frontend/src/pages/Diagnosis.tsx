@@ -23,6 +23,7 @@ import {
   BookOutlined,
 } from '@ant-design/icons';
 import type { Question, DiagnosisSession, DiagnosisResult } from '../types';
+import api from '../services/api';
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
@@ -61,8 +62,7 @@ const Diagnosis: React.FC = () => {
     // 拉取学科列表
     const fetchSubjects = async () => {
       try {
-        const res = await fetch('/api/diagnosis/subjects');
-        const data = await res.json();
+        const data = await api.get('/diagnosis/subjects');
         if (data?.success) {
           setSubjects(data.data || []);
         } else if (Array.isArray(data)) {
@@ -86,33 +86,6 @@ const Diagnosis: React.FC = () => {
     fetchSubjects();
   }, []);
 
-  // 移除本地 mockQuestions
-  const mockQuestions: Question[] = [
-    {
-      id: 1,
-      subject_id: 1,
-      knowledge_point_ids: [1, 2],
-      type: 'single_choice',
-      difficulty: 3,
-      content: '下列哪个函数是奇函数？',
-      options: ['f(x) = x²', 'f(x) = x³', 'f(x) = |x|', 'f(x) = x² + 1'],
-      correct_answer: 'f(x) = x³',
-      explanation: '奇函数满足f(-x) = -f(x)，只有x³满足这个条件。',
-      created_at: '2024-01-01T00:00:00Z',
-    },
-    {
-      id: 2,
-      subject_id: 1,
-      knowledge_point_ids: [3],
-      type: 'single_choice',
-      difficulty: 2,
-      content: '求导数：d/dx(x² + 3x + 1) = ?',
-      options: ['2x + 3', 'x² + 3', '2x + 1', 'x + 3'],
-      correct_answer: '2x + 3',
-      explanation: '多项式求导：每一项的系数乘以指数，指数减1。',
-      created_at: '2024-01-01T00:00:00Z',
-    },
-  ];
 
   // 计时器
   useEffect(() => {
@@ -142,17 +115,12 @@ const Diagnosis: React.FC = () => {
       const subjectName = subjectObj?.name || '数学';
 
       // 请求后端生成题目
-      const res = await fetch('/api/diagnosis/generate-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subject: subjectName,
-          subject_id: String(selectedSubject),
-          difficulty: 'medium',
-          count: QUESTION_COUNT,
-        }),
+      const data = await api.post('/diagnosis/generate-questions', {
+        subject: subjectName,
+        subject_id: String(selectedSubject),
+        difficulty: 'medium',
+        count: QUESTION_COUNT,
       });
-      const data = await res.json();
       const qs: Question[] = data?.data?.questions || [];
 
       if (!qs.length) {

@@ -39,6 +39,22 @@
   --text-tertiary: #6b7280; /* 提升三级文字可读性 */
   --text-disabled: #9ca3af; /* 优化禁用文字对比度 */
   --text-light: #f9fafb; /* 调整淡色文字 */
+  
+  /* 字体变量 */
+  --font-family-primary: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-size-base: 14px;
+  --font-size-small: 12px;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-normal: 1.6;
+  --line-height-heading: 1.3;
+  
+  /* 标题颜色 */
+  --heading-color: #1f2937;
+  --heading-font-weight: 600;
+  
   --border-color: rgba(0, 0, 0, 0.06);
   --shadow-light: 0 2px 8px rgba(0, 0, 0, 0.04);
   --shadow-soft: 0 2px 12px rgba(0, 0, 0, 0.04);

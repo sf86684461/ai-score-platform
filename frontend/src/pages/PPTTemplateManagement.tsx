@@ -27,6 +27,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadFile } from 'antd/es/upload/interface';
+import api from '../services/api';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -57,14 +58,7 @@ const PPTTemplateManagement: React.FC = () => {
   const fetchTemplates = async () => {
     setLoading(true);
     try {
-      const response = await fetch('http://localhost:5001/api/ppt-template/list', {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        }
-      });
-
-      const result = await response.json();
+      const result = await api.get('/ppt-template/list');
       if (result.success) {
         setTemplates(result.data || []);
       } else {
@@ -81,14 +75,7 @@ const PPTTemplateManagement: React.FC = () => {
   // 获取模板分类
   const fetchCategories = async () => {
     try {
-      const response = await fetch('http://localhost:5001/api/ppt-template/categories', {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        }
-      });
-
-      const result = await response.json();
+      const result = await api.get('/ppt-template/categories');
       if (result.success) {
         setCategories(result.data || []);
       }
@@ -111,12 +98,9 @@ const PPTTemplateManagement: React.FC = () => {
       formData.append('description', values.description || '');
       formData.append('category', values.category);
 
-      const response = await fetch('http://localhost:5001/api/ppt-template/upload', {
-        method: 'POST',
-        body: formData
+      const result = await api.post('/ppt-template/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
       });
-
-      const result = await response.json();
       if (result.success) {
         message.success('模板上传成功');
         setUploadModalVisible(false);
@@ -136,15 +120,7 @@ const PPTTemplateManagement: React.FC = () => {
     if (!currentTemplate) return;
 
     try {
-      const response = await fetch(`http://localhost:5001/api/ppt-template/${currentTemplate.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(values)
-      });
-
-      const result = await response.json();
+      const result = await api.put(`/ppt-template/${currentTemplate.id}`, values);
       if (result.success) {
         message.success('模板更新成功');
         setEditModalVisible(false);
@@ -163,14 +139,7 @@ const PPTTemplateManagement: React.FC = () => {
   // 删除模板
   const handleDelete = async (templateId: string) => {
     try {
-      const response = await fetch(`http://localhost:5001/api/ppt-template/${templateId}`, {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-        }
-      });
-
-      const result = await response.json();
+      const result = await api.delete(`/ppt-template/${templateId}`);
       if (result.success) {
         message.success('模板删除成功');
         fetchTemplates();
@@ -186,12 +155,7 @@ const PPTTemplateManagement: React.FC = () => {
   // 下载模板
   const handleDownload = async (templateId: string, filename: string) => {
     try {
-      const response = await fetch(`http://localhost:5001/api/ppt-template/${templateId}/download`, {
-        method: 'GET'
-      });
-
-      if (response.ok) {
-        const blob = await response.blob();
+      const blob = await api.get(`/ppt-template/${templateId}/download`, { responseType: 'blob' as any });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -201,9 +165,6 @@ const PPTTemplateManagement: React.FC = () => {
         window.URL.revokeObjectURL(url);
         document.body.removeChild(a);
         message.success('模板下载成功');
-      } else {
-        message.error('模板下载失败');
-      }
     } catch (error) {
       console.error('模板下载失败:', error);
       message.error('模板下载失败，请重试');

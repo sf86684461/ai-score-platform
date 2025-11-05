@@ -1,4 +1,4 @@
-#!/Users/shaofeng/Desktop/毕业设计/王永秀/ai-score/venv311/bin/python3.11
+#!/Users/shaofeng/Desktop/毕业设计/王永秀/ai-score-platform/venv311/bin/python3.11
 
 ##############################################################################
 #

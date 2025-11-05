@@ -32,6 +32,7 @@ import {
 } from '@ant-design/icons';
 import { useAuthStore } from '../stores/authStore';
 import type { UploadFile } from 'antd/es/upload/interface';
+import api from '../services/api';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -68,12 +69,11 @@ const Profile: React.FC = () => {
   // 获取当前用户信息
   const fetchCurrentUser = async () => {
     try {
-      const response = await fetch('http://localhost:5001/api/users/me', {
+      const result = await api.get('/users/me', {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
       });
-      const result = await response.json();
       if (result.success) {
         setCurrentUser(result.data);
         return result.data;
@@ -119,13 +119,7 @@ const Profile: React.FC = () => {
     setLoading(true);
     try {
       // 这里应该调用API更新用户信息
-      const response = await fetch(`http://localhost:5001/api/users/${user?.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const result = await api.put(`/users/${user?.id}`, {
           real_name: values.real_name,
           nickname: values.nickname,
           grade: values.grade,
@@ -135,21 +129,15 @@ const Profile: React.FC = () => {
           timezone: values.timezone,
           preferred_greeting: values.preferred_greeting,
           avatar: avatarUrl,
-        }),
-      });
+        });
 
-      if (response.ok) {
-        const result = await response.json();
-        if (result.success) {
+      if (result && result.success) {
           updateUser(result.data);
           message.success('个人资料更新成功！');
           setEditing(false);
         } else {
           throw new Error(result.message || '更新失败');
         }
-      } else {
-        throw new Error('网络请求失败');
-      }
     } catch (error) {
       console.error('更新个人资料失败:', error);
       message.error('更新失败，请重试');
@@ -168,6 +156,10 @@ const Profile: React.FC = () => {
       const url = info.file.response?.data?.url || info.file.response?.url || URL.createObjectURL(info.file.originFileObj);
       setAvatarUrl(url);
       setLoading(false);
+    }
+    if (info.file.status === 'error') {
+      setLoading(false);
+      message.error('头像上传失败');
     }
   };
 
@@ -188,27 +180,15 @@ const Profile: React.FC = () => {
   const handlePasswordChange = async (values: any) => {
     setLoading(true);
     try {
-      const response = await fetch('/api/users/password', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
-        },
-        body: JSON.stringify(values),
-      });
+      const result = await api.put('/users/password', values);
 
-      if (response.ok) {
-        const result = await response.json();
-        if (result.success) {
+      if (result && result.success) {
           message.success('密码修改成功！');
           setPasswordModalVisible(false);
           passwordForm.resetFields();
         } else {
           throw new Error(result.message || '密码修改失败');
         }
-      } else {
-        throw new Error('网络请求失败');
-      }
     } catch (error) {
       console.error('密码修改失败:', error);
       message.error('密码修改失败，请重试');

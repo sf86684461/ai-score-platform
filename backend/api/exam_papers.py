@@ -696,3 +696,73 @@ def download_exam_paper(paper_id):
         )
     except Exception as e:
         return error_response(f'Failed to download paper: {str(e)}', 500)
+@exam_papers_bp.route('/exam-papers/<paper_id>/questions-grouped', methods=['GET'])
+@jwt_required()
+def get_paper_questions_grouped(paper_id):
+    """获取试卷题目列表（按题型分组）"""
+    try:
+        claims = get_jwt()
+        current_user_identity = get_jwt_identity()
+        tenant_id = (
+            (current_user_identity.get('tenant_id') if isinstance(current_user_identity, dict) else None)
+            or claims.get('tenant_id')
+            or getattr(getattr(g, 'current_user', None), 'tenant_id', None)
+            or getattr(getattr(g, 'current_tenant', None), 'id', None)
+            or g.get('tenant_id')
+        )
+        
+        paper = ExamPaper.query.filter_by(
+            id=paper_id, tenant_id=tenant_id, is_active=True
+        ).first()
+        
+        if not paper:
+            return error_response('Exam paper not found', 404)
+        
+        include_answer = request.args.get('include_answer', 'true').lower() == 'true'
+        
+        questions = Question.query.filter_by(
+            exam_paper_id=paper_id, is_active=True
+        ).order_by(Question.question_number, Question.created_at).all()
+        
+        # 按题型分组
+        from collections import defaultdict
+        from models import QuestionType
+        grouped = defaultdict(list)
+        
+        for q in questions:
+            # 获取题型信息
+            qtype = QuestionType.query.get(q.question_type_id)
+            type_name = qtype.name if qtype else '未分类'
+            
+            q_dict = q.to_dict(include_answer=include_answer)
+            # 添加题型名称到每个题目
+            q_dict['type_name'] = type_name
+            grouped[type_name].append(q_dict)
+        
+        # 转换为列表格式，保持题型顺序
+        type_order = ['选择题', '单选题', '多选题', '判断题', '填空题', '解答题', '计算题']
+        result = []
+        for type_name in type_order:
+            if type_name in grouped:
+                result.append({
+                    'type': type_name,
+                    'questions': grouped[type_name],
+                    'count': len(grouped[type_name])
+                })
+        
+        # 添加其他未预设的题型
+        for type_name, questions_list in grouped.items():
+            if type_name not in type_order:
+                result.append({
+                    'type': type_name,
+                    'questions': questions_list,
+                    'count': len(questions_list)
+                })
+        
+        return success_response({
+            'groups': result,
+            'total': len(questions)
+        })
+        
+    except Exception as e:
+        return error_response(f'Failed to get paper questions: {str(e)}', 500)

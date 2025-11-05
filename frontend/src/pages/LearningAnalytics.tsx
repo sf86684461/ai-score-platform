@@ -868,14 +868,12 @@ const LearningAnalytics: React.FC = () => {
         title: '学习时长',
         dataIndex: 'total_time',
         key: 'total_time',
-        align: 'center',
         render: (time: number) => formatTime(time),
       },
       {
         title: '掌握率',
         dataIndex: 'mastery_rate',
         key: 'mastery_rate',
-        align: 'center',
         render: (rate: number) => (
           <Tag color={getMasteryColor(rate)}>
             {(rate * 100).toFixed(1)}%

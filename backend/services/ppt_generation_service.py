@@ -38,7 +38,9 @@ class PPTGenerationService:
     """
 
     def __init__(self):
-        self.upload_folder = 'uploads/ppt'
+        # 统一为绝对路径，避免运行目录变化导致找不到文件
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+        self.upload_folder = os.path.join(base_dir, 'uploads', 'ppt')
         os.makedirs(self.upload_folder, exist_ok=True)
 
         # PPT模板配置

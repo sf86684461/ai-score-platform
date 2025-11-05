@@ -28,14 +28,29 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 // 受保护的路由组件
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-    const { isAuthenticated } = useAuthStore();
-    return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />;
+    const { isAuthenticated, user } = useAuthStore();
+    const tokenInStorage = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    
+    // 检查是否已认证或有有效的token
+    if (isAuthenticated || tokenInStorage) {
+        return <>{children}</>;
+    }
+    
+    // 重定向到登录页
+    return <Navigate to="/login" replace />;
 };
 
 // 公共路由组件（已登录用户重定向到仪表盘）
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { isAuthenticated } = useAuthStore();
-    return !isAuthenticated ? <>{children}</> : <Navigate to="/dashboard" replace />;
+    const tokenInStorage = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    
+    // 如果已认证或有token，重定向到仪表盘
+    if (isAuthenticated || tokenInStorage) {
+        return <Navigate to="/dashboard" replace />;
+    }
+    
+    return <>{children}</>;
 };
 
 const App: React.FC = () => {

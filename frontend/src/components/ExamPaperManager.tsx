@@ -219,10 +219,10 @@ const ExamPaperManager: React.FC<ExamPaperManagerProps> = ({ subjectId }) => {
                 headers: {
                     'Content-Type': 'multipart/form-data'
                 },
-                onUploadProgress: (progressEvent) => {
-                    const progress = Math.round(
-                        (progressEvent.loaded * 100) / (progressEvent.total || 1)
-                    );
+                onUploadProgress: (progressEvent: any) => {
+                    const loaded = (progressEvent?.loaded as number) || 0;
+                    const total = (progressEvent?.total as number) || 1;
+                    const progress = Math.round((loaded * 100) / total);
                     setUploadProgress(progress);
                 }
             });

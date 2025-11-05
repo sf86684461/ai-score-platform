@@ -52,6 +52,7 @@ import {
   Palette as PaletteIcon,
   Language as LanguageIcon
 } from '@mui/icons-material';
+import { DocumentScanner as DocumentScannerIcon, SmartToy as SmartToyIcon } from '@mui/icons-material';
 
 import { useAuthStore } from '../stores/authStore';
 import { useSubjectInitStore } from '../stores/subjectInitStore';
@@ -282,7 +283,9 @@ const Settings: React.FC = () => {
   // 组件卸载时清理
   useEffect(() => {
     return () => {
-      cleanup();
+      if (cleanup) {
+        cleanup();
+      }
     };
   }, [cleanup]);
 
@@ -555,11 +558,11 @@ const Settings: React.FC = () => {
 
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tabs value={tabValue} onChange={handleTabChange}>
-          <Tab label="AI模型管理" />
-          <Tab label="OCR解析" />
-          <Tab label="系统信息" />
-          <Tab label="主题与语言" icon={<PaletteIcon />} />
-          {isAdmin && <Tab label="学科初始化" />}
+          <Tab label="AI模型管理" icon={<SmartToyIcon />} iconPosition="start" />
+          <Tab label="OCR解析" icon={<DocumentScannerIcon />} iconPosition="start" />
+          <Tab label="系统信息" icon={<InfoIcon />} iconPosition="start" />
+          <Tab label="主题与语言" icon={<PaletteIcon />} iconPosition="start" />
+          {isAdmin && <Tab label="学科初始化" icon={<SchoolIcon />} iconPosition="start" />}
         </Tabs>
       </Box>
 
@@ -1108,9 +1111,9 @@ const Settings: React.FC = () => {
                           <Typography variant="body2" color="text.secondary" sx={{ fontFamily: 'var(--font-family-primary)' }}>
                             ⏱️ 运行时长: {formatDuration(initProgress.start_time, initProgress.end_time)}
                           </Typography>
-                          {initProgress.status === 'running' && initProgress.progress_percent > 0 && (
+                          {initProgress.status === 'running' && Number(initProgress.progress_percent) > 0 && (
                             <Typography variant="body2" color="text.secondary" sx={{ fontFamily: 'var(--font-family-primary)' }}>
-                              ⏰ 预计完成时间: {getEstimatedCompletionTime(initProgress.start_time, initProgress.progress_percent)}
+                              ⏰ 预计完成时间: {getEstimatedCompletionTime(initProgress.start_time, Number(initProgress.progress_percent))}
                             </Typography>
                           )}
                         </Box>

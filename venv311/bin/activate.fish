@@ -33,7 +33,7 @@ end
 # Unset irrelevant variables.
 deactivate nondestructive
 
-set -gx VIRTUAL_ENV '/Users/shaofeng/Desktop/毕业设计/王永秀/ai-score/venv311'
+set -gx VIRTUAL_ENV '/Users/shaofeng/Desktop/毕业设计/王永秀/ai-score-platform/venv311'
 
 set -gx _OLD_VIRTUAL_PATH $PATH
 set -gx PATH "$VIRTUAL_ENV/"bin $PATH

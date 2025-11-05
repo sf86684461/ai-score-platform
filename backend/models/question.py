@@ -86,6 +86,7 @@ class Question(db.Model):
     question_type_id = db.Column(db.String(36), db.ForeignKey('question_types.id'), nullable=False)
     
     # 基本信息
+    question_number = db.Column(db.Integer, comment='题目编号/序号')
     title = db.Column(db.Text, nullable=False, comment='题目标题')
     content = db.Column(db.Text, nullable=False, comment='题目内容')
     options = db.Column(db.JSON, default=[], comment='选项（选择题）')
@@ -160,6 +161,7 @@ class Question(db.Model):
     def to_dict(self, include_answer=False):
         data = {
             'id': str(self.id),
+            'question_number': self.question_number,
             'knowledge_point_id': str(self.knowledge_point_id),
             'question_type_id': str(self.question_type_id),
             'title': self.title,
